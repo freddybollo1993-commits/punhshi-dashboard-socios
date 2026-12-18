@@ -95,7 +95,7 @@ type TipoRegistro = 'caja' | 'proveedor' | 'venta' | 'fondo' | 'gasto';
 
 const TIPOS_DOC = [
   'FACTURA', 'SERVICIOS PUBLICOS', 'BOLETA', 'RECIBO POR HONORARIOS', 'LIQUIDACION DE COMPRA',
-  'FORMULARIO 1683', 'NOTA DE VENTA', 'NOTA DE CREDITO', 'GUIA', 'RECIBO', 'OTRO'
+  'FORMULARIO 1683', 'PLANILLA', 'NOTA DE VENTA', 'NOTA DE CREDITO', 'GUIA', 'RECIBO', 'OTRO'
 ];
 const MEDIOS_PAGO = ['TRANSFERENCIA', 'TARJETA', 'YAPE_PLIN', 'CHEQUE', 'EFECTIVO'];
 
@@ -119,6 +119,7 @@ function camposDe(tipo: TipoRegistro): CampoEdicion[] {
       campo('tipoGasto', 'Tipo de gasto', 'lista', getCategoriasGastos()),
       campo('medioPago', 'Medio de pago', 'lista', MEDIOS_PAGO),
       campo('tasaIGVAplicada', 'Tasa de IGV (%)', 'lista', [18, 10.5, 10, 0]),
+      campo('cargosSinIGV', 'Cargos sin IGV (S/)', 'numero'),
       campo('esDeducibleIGV', 'Deduce IGV', 'casilla'),
       campo('observaciones', 'Observaciones')
     ];
@@ -132,6 +133,7 @@ function camposDe(tipo: TipoRegistro): CampoEdicion[] {
       campo('conceptoGasto', 'Concepto'),
       campo('tipoGastos', 'Tipo de gasto', 'lista', getCategoriasGastos()),
       campo('tasaIGVAplicada', 'Tasa de IGV (%)', 'lista', [18, 10.5, 10, 0]),
+      campo('otros', 'Cargos sin IGV (S/)', 'numero'),
       campo('medioPago', 'Medio de pago', 'lista', MEDIOS_PAGO),
       campo('estatusPago', 'Estado de pago', 'lista', ['PENDIENTE', 'PAGADO', 'PARCIAL', 'ANULADO']),
       campo('banco', 'Banco'),

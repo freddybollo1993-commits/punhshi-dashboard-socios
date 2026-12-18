@@ -14,10 +14,12 @@ export const noNegativo = (v: unknown) => Math.max(0, Number(v) || 0);
 export const leerInput = (valor: string): number | '' =>
   valor === '' ? '' : noNegativo(valor);
 
-export function desglosarIGV(total: number, tasa: number, conCredito: boolean) {
+// `sinIGV`: parte del total que no lleva IGV (percepción, ICBPER, exonerado). La base es solo la parte gravada.
+export function desglosarIGV(total: number, tasa: number, conCredito: boolean, sinIGV = 0) {
   if (!conCredito || tasa <= 0) return { base: redondear(total), igv: 0 };
-  const base = redondear(total / (1 + tasa / 100));
-  return { base, igv: redondear(total - base) };
+  const gravado = Math.max(0, total - sinIGV);
+  const base = redondear(gravado / (1 + tasa / 100));
+  return { base, igv: redondear(gravado - base) };
 }
 
 // Ley 28194: desde S/ 2,000 en efectivo se pierde el crédito y la deducción
@@ -29,7 +31,7 @@ export const esComprobanteConIGV = (tipo: string) =>
 
 export const sustentaRenta = (tipo: string) =>
   esComprobanteConIGV(tipo) ||
-  ['BOLETA', 'RECIBO POR HONORARIOS', 'LIQUIDACION DE COMPRA', 'FORMULARIO 1683'].includes(tipo);
+  ['PLANILLA', 'BOLETA', 'RECIBO POR HONORARIOS', 'LIQUIDACION DE COMPRA', 'FORMULARIO 1683'].includes(tipo);
 
 export function comisionesVenta(
   v: Partial<VentaDiaria>,

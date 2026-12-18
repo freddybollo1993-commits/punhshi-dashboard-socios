@@ -324,11 +324,11 @@ export function updateMovimientoCajaChica(id: string, cambios: Partial<Movimient
   saveCajaChica(getCajaChica().map(c => {
     if (c.id !== id) return c;
     const n = { ...c, ...cambios };
-    const cambiaMontos = n.importePagado !== c.importePagado || n.tasaIGVAplicada !== c.tasaIGVAplicada ||
+    const cambiaMontos = n.importePagado !== c.importePagado || n.tasaIGVAplicada !== c.tasaIGVAplicada || n.cargosSinIGV !== c.cargosSinIGV ||
       n.esDeducibleIGV !== c.esDeducibleIGV || n.tipoComprobante !== c.tipoComprobante;
     if (cambiaMontos) {
       const conCredito = esComprobanteConIGV(n.tipoComprobante) && n.esDeducibleIGV;
-      const { base, igv } = desglosarIGV(n.importePagado, n.tasaIGVAplicada ?? getConfiguracion().tasaIGVCompras, conCredito);
+      const { base, igv } = desglosarIGV(n.importePagado, n.tasaIGVAplicada ?? getConfiguracion().tasaIGVCompras, conCredito, Number(n.cargosSinIGV || 0));
       n.baseImponible = base;
       n.montoIGV = igv;
     }
@@ -342,11 +342,11 @@ export function updateFacturaProveedor(id: string, cambios: Partial<FacturaProve
   saveFacturasProveedores(getFacturasProveedores().map(p => {
     if (p.id !== id) return p;
     const n = { ...p, ...cambios };
-    const cambiaMontos = n.total !== p.total || n.tasaIGVAplicada !== p.tasaIGVAplicada ||
+    const cambiaMontos = n.total !== p.total || n.tasaIGVAplicada !== p.tasaIGVAplicada || n.otros !== p.otros ||
       n.tipoDocumento !== p.tipoDocumento;
     if (cambiaMontos) {
       const { base, igv } = desglosarIGV(n.total, n.tasaIGVAplicada ?? getConfiguracion().tasaIGVCompras,
-        esComprobanteConIGV(n.tipoDocumento));
+        esComprobanteConIGV(n.tipoDocumento), Number(n.otros || 0) + Number(n.exonerado || 0));
       n.valorVenta = base;
       n.igv = igv;
     }

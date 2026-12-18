@@ -95,7 +95,7 @@ export function calculateFiscalSummary(
 
   const clasificar = (c: {
     tipo: string; total: number; medio?: MovimientoCajaChica['medioPago'];
-    deduceIGV: boolean; deduceRenta: boolean; tasa: number; base?: number; igv?: number;
+    deduceIGV: boolean; deduceRenta: boolean; tasa: number; base?: number; igv?: number; sinIGV: number;
     origen: 'PROVEEDOR' | 'CAJA';
   }) => {
     const signo = c.tipo === 'NOTA DE CREDITO' ? -1 : 1;
@@ -103,8 +103,9 @@ export function calculateFiscalSummary(
       comprasNoBancarizadasAlerta += c.total;
       gastosSinCreditoFiscal += c.total;
     } else if (esComprobanteConIGV(c.tipo) && c.deduceIGV) {
-      const calculado = desglosarIGV(c.total, c.tasa, true);
-      const base = c.tasa > 0 && c.base ? c.base : calculado.base;
+      const calculado = desglosarIGV(c.total, c.tasa, true, c.sinIGV);
+      // Para la Renta también se deduce lo que no lleva IGV
+      const base = c.tasa > 0 ? (c.base || calculado.base) + c.sinIGV : calculado.base;
       const igv = c.tasa > 0 ? (c.igv || calculado.igv) : 0;
       if (c.origen === 'PROVEEDOR') {
         comprasFacturaProveedores += signo * base;
@@ -132,6 +133,7 @@ export function calculateFiscalSummary(
     deduceRenta: sustentaRenta(p.tipoDocumento),
     tasa: Number(p.tasaIGVAplicada ?? tasaIGVComprasDefault),
     base: Number(p.valorVenta || 0),
+    sinIGV: Number(p.otros || 0) + Number(p.exonerado || 0),
     igv: Number(p.igv || 0),
     origen: 'PROVEEDOR'
   }));
@@ -144,6 +146,7 @@ export function calculateFiscalSummary(
     deduceRenta: c.esDeducibleRenta ?? sustentaRenta(c.tipoComprobante),
     tasa: Number(c.tasaIGVAplicada ?? tasaIGVComprasDefault),
     base: c.baseImponible,
+    sinIGV: Number(c.cargosSinIGV || 0),
     igv: c.montoIGV,
     origen: 'CAJA'
   }));

@@ -23,6 +23,7 @@ export type TipoComprobanteCaja =
   | 'SERVICIOS PUBLICOS'
   | 'LIQUIDACION DE COMPRA'
   | 'FORMULARIO 1683'
+  | 'PLANILLA'
   | 'GUIA'
   | 'NOTA DE VENTA'
   | 'RECIBO'
@@ -49,6 +50,7 @@ export interface MovimientoCajaChica {
   esDeducibleRenta?: boolean; // True si es Factura, RHE, Boleta RUS bajo tope, o F.1683
   baseImponible?: number;
   montoIGV?: number;
+  cargosSinIGV?: number; // percepción, ICBPER o parte exonerada incluida en el total
   tasaIGVAplicada?: number; // 18, 10.5 o 0
   medioPago?: MedioPagoGasto;
   alertaBancarizacion?: boolean; // True si importe >= S/ 2000 y pagado en efectivo

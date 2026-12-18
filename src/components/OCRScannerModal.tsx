@@ -39,6 +39,7 @@ export default function OCRScannerModal({
   const [baseImponible, setBaseImponible] = useState<number | ''>('');
   const [montoIGV, setMontoIGV] = useState<number | ''>('');
   const [tasaIGV, setTasaIGV] = useState<number>(18); // 18%, 10.5% o 0%
+  const [cargosSinIGV, setCargosSinIGV] = useState<number | ''>('');
   const [esDeducibleIGV, setEsDeducibleIGV] = useState<boolean>(true);
   const [medioPago, setMedioPago] = useState<MedioPagoGasto>('TRANSFERENCIA');
   const [sujetoADetraccion, setSujetoADetraccion] = useState<boolean>(false);
@@ -77,9 +78,7 @@ export default function OCRScannerModal({
       setMontoIGV(0);
       return;
     }
-    const factor = 1 + tasa / 100;
-    const base = parseFloat((total / factor).toFixed(2));
-    const igv = parseFloat((total - base).toFixed(2));
+    const { base, igv } = desglosarIGV(total, tasa, true, Number(cargosSinIGV || 0));
     setBaseImponible(base);
     setMontoIGV(igv);
   };
@@ -102,7 +101,7 @@ export default function OCRScannerModal({
     setBaseImponible(baseVal);
     const totalNum = typeof importeTotal === 'number' ? importeTotal : parseFloat(String(importeTotal)) || 0;
     if (totalNum > 0) {
-      const nuevoIGV = parseFloat(Math.max(0, totalNum - baseVal).toFixed(2));
+      const nuevoIGV = parseFloat(Math.max(0, totalNum - baseVal - Number(cargosSinIGV || 0)).toFixed(2));
       setMontoIGV(nuevoIGV);
     }
   };
@@ -112,8 +111,18 @@ export default function OCRScannerModal({
     setMontoIGV(igvVal);
     const totalNum = typeof importeTotal === 'number' ? importeTotal : parseFloat(String(importeTotal)) || 0;
     if (totalNum > 0) {
-      const nuevaBase = parseFloat(Math.max(0, totalNum - igvVal).toFixed(2));
+      const nuevaBase = parseFloat(Math.max(0, totalNum - igvVal - Number(cargosSinIGV || 0)).toFixed(2));
       setBaseImponible(nuevaBase);
+    }
+  };
+
+  const handleCargosChange = (valor: number | '') => {
+    setCargosSinIGV(valor);
+    const totalNum = Number(importeTotal) || 0;
+    if (totalNum > 0) {
+      const { base, igv } = desglosarIGV(totalNum, tasaIGV, tasaIGV > 0, Number(valor || 0));
+      setBaseImponible(base);
+      setMontoIGV(igv);
     }
   };
 
@@ -123,8 +132,12 @@ export default function OCRScannerModal({
     const deducible = esComprobanteConIGV(tipo);
     setEsDeducibleIGV(deducible);
     const totalNum = typeof importeTotal === 'number' ? importeTotal : parseFloat(String(importeTotal)) || 0;
-    if (totalNum > 0 && tasaIGV > 0) {
-      recalcularBaseYIGV(totalNum, tasaIGV);
+    // La planilla no lleva IGV; al volver a otro comprobante se recupera la tasa general
+    const tasa = tipo === 'PLANILLA' ? 0 : tipoComprobante === 'PLANILLA' ? 18 : tasaIGV;
+    setTasaIGV(tasa);
+    if (tipo === 'PLANILLA') setCargosSinIGV('');
+    if (totalNum > 0) {
+      recalcularBaseYIGV(totalNum, tasa);
     }
   };
 
@@ -309,7 +322,13 @@ export default function OCRScannerModal({
     const conCredito = destino === 'PROVEEDOR'
       ? esComprobanteConIGV(tipoComprobante) && esDeducibleIGV && tasaIGV > 0
       : esDeducibleIGV && tasaIGV > 0;
-    const calculado = desglosarIGV(totalNum, tasaIGV || getConfiguracion().tasaIGVCompras, conCredito);
+    const sinIGV = Number(cargosSinIGV || 0);
+    if (sinIGV > totalNum) {
+      alert('Los cargos sin IGV no pueden superar el importe total.');
+      setGuardando(false);
+      return;
+    }
+    const calculado = desglosarIGV(totalNum, tasaIGV || getConfiguracion().tasaIGVCompras, conCredito, sinIGV);
     const base = conCredito && baseImponible !== '' && baseImponible > 0 ? baseImponible : calculado.base;
     const igv = conCredito && montoIGV !== '' ? montoIGV : calculado.igv;
 
@@ -328,6 +347,7 @@ export default function OCRScannerModal({
         esDeducibleRenta: sustentaRenta(tipoComprobante),
         baseImponible: base,
         montoIGV: igv,
+        cargosSinIGV: sinIGV,
         tasaIGVAplicada: tasaIGV,
         medioPago,
         alertaBancarizacion,
@@ -350,7 +370,7 @@ export default function OCRScannerModal({
         igv,
         tasaIGVAplicada: conCredito ? tasaIGV : 0,
         exonerado: 0,
-        otros: 0,
+        otros: sinIGV,
         total: totalNum,
         estatusPago,
         banco,
@@ -367,7 +387,7 @@ export default function OCRScannerModal({
   };
 
   const isMathValid = esDeducibleIGV && importeTotal && baseImponible && montoIGV 
-    ? Math.abs(Number(baseImponible) + Number(montoIGV) - Number(importeTotal)) < 0.05
+    ? Math.abs(Number(baseImponible) + Number(montoIGV) + Number(cargosSinIGV || 0) - Number(importeTotal)) < 0.05
     : true;
 
   return (
@@ -586,7 +606,7 @@ export default function OCRScannerModal({
                   <div>
                     <strong className="font-semibold block">✓ Validación Fiscal Aprobada: Factura con Crédito de IGV</strong>
                     <span className="text-[11px] text-emerald-400/80">
-                      Base (S/ {Number(baseImponible || 0).toFixed(2)}) + IGV (S/ {Number(montoIGV || 0).toFixed(2)}) = Total (S/ {Number(importeTotal || 0).toFixed(2)})
+                      Base (S/ {Number(baseImponible || 0).toFixed(2)}) + IGV (S/ {Number(montoIGV || 0).toFixed(2)}){Number(cargosSinIGV) > 0 ? ` + Sin IGV (S/ ${Number(cargosSinIGV).toFixed(2)})` : ''} = Total (S/ {Number(importeTotal || 0).toFixed(2)})
                     </span>
                   </div>
                 </>
@@ -627,6 +647,7 @@ export default function OCRScannerModal({
                   <option value="FACTURA">FACTURA (Crédito IGV + Deducible Renta)</option>
                   <option value="SERVICIOS PUBLICOS">RECIBO SERV. PÚBLICOS (Luz/Agua con IGV)</option>
                   <option value="BOLETA">BOLETA (Nuevo RUS - Deducible Renta tope 6%)</option>
+                  <option value="PLANILLA">PLANILLA / CTS / AFP / EsSalud (sin IGV - Deducible Renta)</option>
                   <option value="RECIBO POR HONORARIOS">RECIBO POR HONORARIOS (RHE 4ta Cat - Deducible Renta)</option>
                   <option value="LIQUIDACION DE COMPRA">LIQUIDACIÓN DE COMPRA (Acopiador - Deducible Renta)</option>
                   <option value="FORMULARIO 1683">FORMULARIO 1683 (Alquiler Natural - Deducible Renta)</option>
@@ -823,6 +844,22 @@ export default function OCRScannerModal({
                       className="w-full bg-slate-800 border border-emerald-500/40 rounded-lg p-2 text-emerald-400 font-bold text-sm focus:ring-1 focus:ring-emerald-500 outline-none"
                     />
                   </div>
+                </div>
+
+                <div>
+                  <label className="block text-slate-400 font-semibold mb-1 text-[11px]" htmlFor="cargos-sin-igv">
+                    Cargos sin IGV (percepción, ICBPER, exonerado) (S/)
+                  </label>
+                  <input
+                    id="cargos-sin-igv"
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    placeholder="0.00"
+                    value={cargosSinIGV}
+                    onChange={(e) => handleCargosChange(leerInput(e.target.value))}
+                    className="w-full bg-slate-800 border border-slate-700 rounded-lg p-2 text-slate-100 text-sm outline-none focus:ring-1 focus:ring-amber-500"
+                  />
                 </div>
 
                 {/* Checkbox deducible de IGV */}
