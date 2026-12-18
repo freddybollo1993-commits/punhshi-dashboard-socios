@@ -1,11 +1,14 @@
 /* eslint-disable @next/next/no-img-element */
 'use client';
 
+import { fechaLocalHoy } from '@/lib/fechas';
 import React, { useState, useRef } from 'react';
 import { Camera, Upload, CheckCircle2, AlertTriangle, RefreshCw, X, ShieldCheck } from 'lucide-react';
 import { parseReceiptText, OCRParsedResult } from '@/lib/ocrParser';
 import { MovimientoCajaChica, FacturaProveedor, TipoComprobanteCaja, MedioPagoGasto } from '@/types';
-import { getCategoriasGastos, getMaestroProveedores } from '@/lib/storage';
+import { getCategoriasGastos, getMaestroProveedores, getConfiguracion } from '@/lib/storage';
+import { desglosarIGV, noBancarizado, esComprobanteConIGV, sustentaRenta, leerInput, noNegativo } from '@/lib/calculos';
+import { comprimirImagen, guardarFoto } from '@/lib/fotos';
 
 interface OCRScannerModalProps {
   isOpen: boolean;
@@ -29,7 +32,7 @@ export default function OCRScannerModal({
   // Form fields
   const [tipoComprobante, setTipoComprobante] = useState<TipoComprobanteCaja>('FACTURA');
   const [numeroComprobante, setNumeroComprobante] = useState<string>('');
-  const [fecha, setFecha] = useState<string>(new Date().toISOString().slice(0, 10));
+  const [fecha, setFecha] = useState<string>(fechaLocalHoy());
   const [proveedor, setProveedor] = useState<string>('');
   const [ruc, setRuc] = useState<string>('');
   const [importeTotal, setImporteTotal] = useState<number | ''>('');
@@ -50,6 +53,9 @@ export default function OCRScannerModal({
   const [banco, setBanco] = useState<string>('BCP');
   const [estatusPago, setEstatusPago] = useState<'PENDIENTE' | 'PAGADO'>('PENDIENTE');
   const [operacionPago, setOperacionPago] = useState<string>('');
+
+  const [archivoFoto, setArchivoFoto] = useState<File | null>(null);
+  const [guardando, setGuardando] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
@@ -114,7 +120,7 @@ export default function OCRScannerModal({
   // Cambio de tipo de comprobante
   const handleTipoComprobanteChange = (tipo: TipoComprobanteCaja) => {
     setTipoComprobante(tipo);
-    const deducible = tipo === 'FACTURA';
+    const deducible = esComprobanteConIGV(tipo);
     setEsDeducibleIGV(deducible);
     const totalNum = typeof importeTotal === 'number' ? importeTotal : parseFloat(String(importeTotal)) || 0;
     if (totalNum > 0 && tasaIGV > 0) {
@@ -215,6 +221,7 @@ export default function OCRScannerModal({
   const handleImageSelected = async (file: File) => {
     const url = URL.createObjectURL(file);
     setImagenUrl(url);
+    setArchivoFoto(file);
     setProcesandoOCR(true);
     setProgresoOCR('Optimizando nitidez y contraste del comprobante...');
 
@@ -262,7 +269,7 @@ export default function OCRScannerModal({
         setImporteTotal(parsed.importeTotal);
         setBaseImponible(parsed.baseImponible);
         setMontoIGV(parsed.montoIGV);
-        setTasaIGV(18);
+        setTasaIGV(parsed.tasaIGV);
       }
     } catch (err) {
       console.error('Error OCR:', err);
@@ -275,16 +282,36 @@ export default function OCRScannerModal({
   };
 
   // Guardar según destino
-  const handleGuardar = (e: React.FormEvent) => {
+  const handleGuardar = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (guardando) return;
     const totalNum = Number(importeTotal) || 0;
     if (totalNum <= 0) {
       alert('Por favor ingresa un importe total válido.');
       return;
     }
+    setGuardando(true);
 
-    const esBancarizado = medioPago !== 'EFECTIVO';
-    const alertaBancarizacion = totalNum >= 2000 && !esBancarizado;
+    let fotoUrl: string | undefined;
+    if (archivoFoto && imagenUrl) {
+      try {
+        fotoUrl = await guardarFoto(await comprimirImagen(archivoFoto));
+      } catch (err) {
+        console.error('No se pudo guardar la foto:', err);
+        if (!confirm('No se pudo guardar la foto. ¿Guardar el registro sin ella?')) {
+          setGuardando(false);
+          return;
+        }
+      }
+    }
+
+    const alertaBancarizacion = noBancarizado(totalNum, medioPago);
+    const conCredito = destino === 'PROVEEDOR'
+      ? esComprobanteConIGV(tipoComprobante) && esDeducibleIGV && tasaIGV > 0
+      : esDeducibleIGV && tasaIGV > 0;
+    const calculado = desglosarIGV(totalNum, tasaIGV || getConfiguracion().tasaIGVCompras, conCredito);
+    const base = conCredito && baseImponible !== '' && baseImponible > 0 ? baseImponible : calculado.base;
+    const igv = conCredito && montoIGV !== '' ? montoIGV : calculado.igv;
 
     if (destino === 'CAJA_CHICA') {
       onSaveCajaChica({
@@ -297,14 +324,14 @@ export default function OCRScannerModal({
         detalleGasto: detalleGasto || 'Gasto operativo de tienda',
         tipoGasto,
         observaciones: observaciones || (confianza > 0 ? `Validado vía OCR (${confianza}%)` : 'Registro Manual'),
-        esDeducibleIGV: alertaBancarizacion ? false : esDeducibleIGV,
-        esDeducibleRenta: !alertaBancarizacion && (tipoComprobante === 'FACTURA' || tipoComprobante === 'BOLETA' || tipoComprobante === 'RECIBO POR HONORARIOS' || tipoComprobante === 'SERVICIOS PUBLICOS'),
-        baseImponible: Number(baseImponible) || (esDeducibleIGV ? totalNum / 1.18 : totalNum),
-        montoIGV: Number(montoIGV) || (esDeducibleIGV ? totalNum - (totalNum / 1.18) : 0),
+        esDeducibleIGV,
+        esDeducibleRenta: sustentaRenta(tipoComprobante),
+        baseImponible: base,
+        montoIGV: igv,
         tasaIGVAplicada: tasaIGV,
         medioPago,
         alertaBancarizacion,
-        fotoUrl: imagenUrl || undefined,
+        fotoUrl,
         estadoValidacion: 'VALIDADO',
         origenOCR: Boolean(imagenUrl && !modoManual)
       });
@@ -312,16 +339,16 @@ export default function OCRScannerModal({
       onSaveProveedor({
         fecha,
         tipoDocumento: tipoComprobante,
-        numeroDocumento: numeroComprobante || 'F001-0000000',
+        numeroDocumento: numeroComprobante || 'S/N',
         envioDocumentos: 'PENDIENTE',
-        ruc: ruc || '20000000000',
+        ruc,
         razonSocial: proveedor || 'PROVEEDOR DIVERSO',
         conceptoGasto: detalleGasto || 'Compra de mercadería / insumos',
         tipoGastos: tipoGasto,
         moneda: 'PEN',
-        valorVenta: Number(baseImponible) || (totalNum / 1.18),
-        igv: Number(montoIGV) || (totalNum - (totalNum / 1.18)),
-        tasaIGVAplicada: tasaIGV,
+        valorVenta: base,
+        igv,
+        tasaIGVAplicada: conCredito ? tasaIGV : 0,
         exonerado: 0,
         otros: 0,
         total: totalNum,
@@ -332,7 +359,7 @@ export default function OCRScannerModal({
         alertaBancarizacion,
         sujetoADetraccion,
         montoDetraccion: Number(montoDetraccion) || 0,
-        fotoUrl: imagenUrl || undefined
+        fotoUrl
       });
     }
 
@@ -485,7 +512,7 @@ export default function OCRScannerModal({
                 />
                 <input
                   type="file"
-                  accept="image/*,application/pdf"
+                  accept="image/*"
                   ref={fileInputRef}
                   className="hidden"
                   onChange={(e) => {
@@ -759,10 +786,11 @@ export default function OCRScannerModal({
                     </label>
                     <input
                       type="number"
+                      min="0"
                       step="0.01"
                       placeholder="0.00"
                       value={importeTotal}
-                      onChange={(e) => handleTotalChange(parseFloat(e.target.value) || 0)}
+                      onChange={(e) => handleTotalChange(noNegativo(e.target.value))}
                       className="w-full bg-slate-900 border border-amber-500/50 rounded-lg p-2 text-amber-300 font-bold text-sm focus:ring-1 focus:ring-amber-500 outline-none"
                       required
                     />
@@ -773,10 +801,11 @@ export default function OCRScannerModal({
                     </label>
                     <input
                       type="number"
+                      min="0"
                       step="0.01"
                       placeholder="0.00"
                       value={baseImponible}
-                      onChange={(e) => handleBaseChange(parseFloat(e.target.value) || 0)}
+                      onChange={(e) => handleBaseChange(noNegativo(e.target.value))}
                       className="w-full bg-slate-800 border border-slate-700 rounded-lg p-2 text-slate-100 font-medium text-sm focus:ring-1 focus:ring-amber-500 outline-none"
                     />
                   </div>
@@ -786,10 +815,11 @@ export default function OCRScannerModal({
                     </label>
                     <input
                       type="number"
+                      min="0"
                       step="0.01"
                       placeholder="0.00"
                       value={montoIGV}
-                      onChange={(e) => handleIGVChange(parseFloat(e.target.value) || 0)}
+                      onChange={(e) => handleIGVChange(noNegativo(e.target.value))}
                       className="w-full bg-slate-800 border border-emerald-500/40 rounded-lg p-2 text-emerald-400 font-bold text-sm focus:ring-1 focus:ring-emerald-500 outline-none"
                     />
                   </div>
@@ -895,7 +925,7 @@ export default function OCRScannerModal({
                           step="0.01"
                           placeholder="0.00"
                           value={montoDetraccion}
-                          onChange={(e) => setMontoDetraccion(parseFloat(e.target.value) || '')}
+                          onChange={(e) => setMontoDetraccion(leerInput(e.target.value))}
                           className="w-32 bg-slate-800 border border-slate-700 rounded-lg p-1.5 text-amber-300 font-bold text-xs focus:ring-1 focus:ring-amber-500 outline-none"
                         />
                         <span className="text-[11px] text-slate-500">(Normalmente 10% o 12% a depositar en cuenta BN)</span>
@@ -930,7 +960,8 @@ export default function OCRScannerModal({
               </button>
               <button
                 type="submit"
-                className="px-6 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold transition flex items-center gap-2 shadow-lg shadow-amber-500/20"
+                disabled={guardando || procesandoOCR}
+                className="disabled:opacity-50 px-6 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold transition flex items-center gap-2 shadow-lg shadow-amber-500/20"
               >
                 <CheckCircle2 className="w-4 h-4" />
                 Validar y Guardar Registro

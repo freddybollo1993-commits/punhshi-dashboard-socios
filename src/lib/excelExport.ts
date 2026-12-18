@@ -9,6 +9,8 @@ import {
   ConfiguracionFinanciera
 } from '@/types';
 import { EMPRESA_PUNHSHI } from '@/types';
+import { noBancarizado, esComprobanteConIGV } from './calculos';
+import { fechaLocalHoy } from './fechas';
 import { CONFIGURACION_DEFAULT } from './initialData';
 
 export function exportarReporteCompletoExcel(
@@ -16,12 +18,29 @@ export function exportarReporteCompletoExcel(
   facturasProveedores: FacturaProveedor[],
   ventas: VentaDiaria[],
   resumenFiscal: ResumenFiscalMes,
-  proyeccion: ProyeccionVentas,
+  proyeccion: ProyeccionVentas | null, // null en reportes por rango de fechas
   config: ConfiguracionFinanciera = CONFIGURACION_DEFAULT,
   gastosEstructurales: GastoEstructural[] = [],
-  nombreArchivo: string = `Reporte_PUNHSHI_SAC_${new Date().toISOString().slice(0, 10)}.xlsx`
+  nombreArchivo: string = `Reporte_PUNHSHI_SAC_${fechaLocalHoy()}.xlsx`,
+  periodoTexto: string = ''
 ): void {
   const wb = XLSX.utils.book_new();
+
+  // Los importes van como números (se pueden sumar en Excel) con dos decimales
+  const agregarHoja = (ws: XLSX.WorkSheet, nombre: string) => {
+    Object.entries(ws).forEach(([ref, celda]) => {
+      if (ref.startsWith('!') || ref.startsWith('A')) return;
+      const c = celda as XLSX.CellObject;
+      if (c.t === 'n' && !c.z) c.z = Number.isInteger(c.v) && nombre === 'Resumen Socio & SUNAT' ? '#,##0' : '#,##0.00';
+    });
+    XLSX.utils.book_append_sheet(wb, ws, nombre);
+  };
+
+  // Los comprobantes anulados no suman; las notas de crédito restan
+  const valorProv = (p: FacturaProveedor, n: number) =>
+    p.estatusPago === 'ANULADO' ? 0 : (p.tipoDocumento === 'NOTA DE CREDITO' ? -1 : 1) * Number(n || 0);
+  const tieneCredito = (c: MovimientoCajaChica) =>
+    c.esDeducibleIGV && esComprobanteConIGV(c.tipoComprobante) && !noBancarizado(c.importePagado, c.medioPago);
 
   // ==========================================
   // HOJA 1: RESUMEN EJECUTIVO Y FISCAL SUNAT
@@ -32,64 +51,67 @@ export function exportarReporteCompletoExcel(
     ['RUC:', EMPRESA_PUNHSHI.ruc],
     ['Régimen Tributario:', EMPRESA_PUNHSHI.regimenTributario],
     ['Tasa IGV Aplicada:', `${config.tasaIGV}%`],
+    ['Período del reporte:', periodoTexto],
     ['Fecha de Generación:', new Date().toLocaleDateString('es-PE')],
     [],
     ['INDICADORES CLAVE DEL SOCIO', 'VALOR (S/)'],
-    ['Ventas Brutas Totales', resumenFiscal.totalVentasReales.toFixed(2)],
-    ['(-) Comisiones Descontadas (POS, Rappi, PedidosYa, DiDi)', `-${resumenFiscal.totalComisionesDescontadas.toFixed(2)}`],
-    ['(=) Ventas Líquidas Netas Reales', resumenFiscal.totalVentasLiquidas.toFixed(2)],
+    ['Ventas Brutas Totales', resumenFiscal.totalVentasReales],
+    ['(-) Comisiones Descontadas (POS, Rappi, PedidosYa, DiDi)', -resumenFiscal.totalComisionesDescontadas],
+    ['(=) Ventas Líquidas Netas Reales', resumenFiscal.totalVentasLiquidas],
     [],
     ['EGRESOS TOTALES DEL NEGOCIO', 'VALOR (S/)'],
-    ['Gastos de Caja Chica (Gastos Menores)', cajaChica.reduce((a, b) => a + Number(b.importePagado || 0), 0).toFixed(2)],
-    ['Facturas a Proveedores (Cuentas por Pagar)', facturasProveedores.reduce((a, b) => a + Number(b.total || 0), 0).toFixed(2)],
-    ['Gastos Estructurales (Fijos y Variables)', resumenFiscal.totalGastosEstructurales.toFixed(2)],
-    ['TOTAL EGRESOS CONSOLIDADOS', resumenFiscal.totalEgresosReales.toFixed(2)],
-    ['UTILIDAD NETA REAL DEL SOCIO', resumenFiscal.utilidadNetaFinal.toFixed(2)],
+    ['Gastos de Caja Chica (Gastos Menores)', cajaChica.reduce((a, b) => a + Number(b.importePagado || 0), 0)],
+    ['Facturas a Proveedores (Cuentas por Pagar)', facturasProveedores.reduce((a, p) => a + valorProv(p, p.total), 0)],
+    ['Gastos Estructurales (Fijos y Variables)', resumenFiscal.totalGastosEstructurales],
+    ['TOTAL EGRESOS CONSOLIDADOS', resumenFiscal.totalEgresosReales],
+    ['UTILIDAD NETA DEL SOCIO (antes de impuestos)', resumenFiscal.utilidadNetaFinal],
     ['Margen Operativo Real (%)', `${resumenFiscal.margenOperativoReal.toFixed(1)}%`],
     [],
-    ['PROYECCIÓN DE CIERRE DE VENTAS DEL MES', 'VALOR'],
-    ['Días Transcurridos Registrados', proyeccion.diasTranscurridos],
-    ['Días Restantes del Mes', proyeccion.diasRestantes],
-    ['Venta Real Acumulada', `S/ ${proyeccion.ventaRealAcumulada.toFixed(2)}`],
-    ['Promedio Diario (Lunes a Jueves)', `S/ ${proyeccion.promedioDiarioSemana.toFixed(2)}`],
-    ['Promedio Diario (Viernes a Domingo)', `S/ ${proyeccion.promedioDiarioFinDeSemana.toFixed(2)}`],
-    ['VENTA ESTIMADA AL CIERRE DE MES', `S/ ${proyeccion.ventaProyectadaCierre.toFixed(2)}`],
-    [],
+    ...(proyeccion ? [
+      ['PROYECCIÓN DE CIERRE DE VENTAS DEL MES', 'VALOR'],
+      ['Días Transcurridos', proyeccion.diasTranscurridos],
+      ['Días Restantes del Mes', proyeccion.diasRestantes],
+      ['Venta Real Acumulada (S/)', proyeccion.ventaRealAcumulada],
+      ['Promedio Diario (Lunes a Jueves) (S/)', proyeccion.promedioDiarioSemana],
+      ['Promedio Diario (Viernes a Domingo) (S/)', proyeccion.promedioDiarioFinDeSemana],
+      ['VENTA ESTIMADA AL CIERRE DE MES (S/)', proyeccion.ventaProyectadaCierre],
+      []
+    ] : []),
     ['LIQUIDACIÓN TRIBUTARIA SUNAT - DOBLE ESCUDO FISCAL', 'MONTO (S/)'],
     ['1. MOTOR MENSUAL DE IGV (PDT 621)', ''],
-    ['Ventas Declaradas (Facturas + Boletas)', resumenFiscal.totalVentasDeclaradas.toFixed(2)],
-    ['Base Imponible Ventas Declaradas', resumenFiscal.baseVentasDeclaradas.toFixed(2)],
-    [`Débito Fiscal IGV (${resumenFiscal.tasaIGVVentasAplicada}% Ley 31556)`, resumenFiscal.igvDebitoFiscal.toFixed(2)],
-    ['Compras Factura Proveedores (Base Imponible)', resumenFiscal.comprasFacturaProveedores.toFixed(2)],
-    ['Crédito Fiscal IGV Proveedores', resumenFiscal.igvCreditoProveedores.toFixed(2)],
-    ['Compras Factura Caja Chica (Base Imponible)', resumenFiscal.comprasFacturaCajaChica.toFixed(2)],
-    ['Crédito Fiscal IGV Caja Chica', resumenFiscal.igvCreditoCajaChica.toFixed(2)],
-    ['TOTAL CRÉDITO FISCAL ACUMULADO (IGV)', resumenFiscal.totalCreditoFiscalIGV.toFixed(2)],
-    ['IGV ESTIMADO A PAGAR (PDT 621)', resumenFiscal.igvEstimadoAPagar.toFixed(2)],
-    ['Saldo a Favor de IGV Acumulado', resumenFiscal.saldoAFavorIGV.toFixed(2)],
+    ['Ventas Declaradas (Facturas + Boletas)', resumenFiscal.totalVentasDeclaradas],
+    ['Base Imponible Ventas Declaradas', resumenFiscal.baseVentasDeclaradas],
+    [`Débito Fiscal IGV (${resumenFiscal.tasaIGVVentasAplicada}% Ley 31556)`, resumenFiscal.igvDebitoFiscal],
+    ['Compras Factura Proveedores (Base Imponible)', resumenFiscal.comprasFacturaProveedores],
+    ['Crédito Fiscal IGV Proveedores', resumenFiscal.igvCreditoProveedores],
+    ['Compras Factura Caja Chica (Base Imponible)', resumenFiscal.comprasFacturaCajaChica],
+    ['Crédito Fiscal IGV Caja Chica', resumenFiscal.igvCreditoCajaChica],
+    ['TOTAL CRÉDITO FISCAL ACUMULADO (IGV)', resumenFiscal.totalCreditoFiscalIGV],
+    ['IGV ESTIMADO A PAGAR (PDT 621)', resumenFiscal.igvEstimadoAPagar],
+    ['Saldo a Favor de IGV Acumulado', resumenFiscal.saldoAFavorIGV],
     [],
     ['2. MOTOR ANUAL DE IMPUESTO A LA RENTA (RÉGIMEN MYPE TRIBUTARIO)', ''],
-    [`Pago a Cuenta Mensual de Renta (${config.tasaPagoCuentaRenta || 1.0}% RMT)`, resumenFiscal.pagoCuentaRentaEstimado.toFixed(2)],
-    ['Compras en Boletas de Venta (Total registrado)', resumenFiscal.comprasBoletasRUS.toFixed(2)],
-    ['Límite Legal Deducible Boletas RUS (6% compras factura)', resumenFiscal.topeDeduccionBoletasRUS.toFixed(2)],
-    ['Boletas RUS Deducibles para Renta Anual', resumenFiscal.boletasRUSDeduciblesRenta.toFixed(2)],
-    ['Exceso Boletas RUS No Deducible (Reparo)', resumenFiscal.boletasRUSExcesoNoDeducible.toFixed(2)],
-    ['Recibos por Honorarios (RHE 4ta Cat - Deducibles)', resumenFiscal.honorariosRHE.toFixed(2)],
-    ['Gastos Estructurales Deducibles de Renta', resumenFiscal.gastosEstructuralesDeduciblesRenta.toFixed(2)],
-    ['TOTAL GASTOS DEDUCIBLES RENTA ANUAL', resumenFiscal.totalGastosDeduciblesRenta.toFixed(2)],
-    ['Gastos No Deducibles Totales (Reparos Tributarios)', resumenFiscal.gastosNoDeduciblesReparos.toFixed(2)],
-    ['COSTO OCULTO DE LA INFORMALIDAD (29.5% de Renta)', resumenFiscal.costoOcultoInformalidad.toFixed(2)],
-    ['Alertas de Compras No Bancarizadas (>= S/ 2,000 efectivo)', resumenFiscal.comprasNoBancarizadasAlerta.toFixed(2)],
-    ['Utilidad Tributaria Proyectada Anual', resumenFiscal.utilidadTributariaProyectada.toFixed(2)],
-    ['Impuesto a la Renta Anual Proyectado (10% y 29.5%)', resumenFiscal.impuestoRentaAnualProyectado.toFixed(2)],
-    ['Provisión Mensual Renta Anual Sugerida', resumenFiscal.provisionMensualRentaAnual.toFixed(2)],
-    ['TOTAL LIQUIDACIÓN MENSUAL ESTIMADA (IGV + Renta)', resumenFiscal.totalImpuestosEstimados.toFixed(2)],
+    [`Pago a Cuenta Mensual de Renta (${config.tasaPagoCuentaRenta ?? 1.0}% RMT)`, resumenFiscal.pagoCuentaRentaEstimado],
+    ['Compras en Boletas de Venta (Total registrado)', resumenFiscal.comprasBoletasRUS],
+    ['Límite Legal Deducible Boletas RUS (6% compras factura)', resumenFiscal.topeDeduccionBoletasRUS],
+    ['Boletas RUS Deducibles para Renta Anual', resumenFiscal.boletasRUSDeduciblesRenta],
+    ['Exceso Boletas RUS No Deducible (Reparo)', resumenFiscal.boletasRUSExcesoNoDeducible],
+    ['Recibos por Honorarios (RHE 4ta Cat - Deducibles)', resumenFiscal.honorariosRHE],
+    ['Gastos Estructurales Deducibles de Renta', resumenFiscal.gastosEstructuralesDeduciblesRenta],
+    ['TOTAL GASTOS DEDUCIBLES RENTA ANUAL', resumenFiscal.totalGastosDeduciblesRenta],
+    ['Gastos No Deducibles Totales (Reparos Tributarios)', resumenFiscal.gastosNoDeduciblesReparos],
+    ['COSTO OCULTO DE LA INFORMALIDAD (29.5% de Renta)', resumenFiscal.costoOcultoInformalidad],
+    ['Alertas de Compras No Bancarizadas (>= S/ 2,000 efectivo)', resumenFiscal.comprasNoBancarizadasAlerta],
+    ['Utilidad Tributaria Proyectada Anual', resumenFiscal.utilidadTributariaProyectada],
+    ['Impuesto a la Renta Anual Proyectado (10% y 29.5%)', resumenFiscal.impuestoRentaAnualProyectado],
+    ['Provisión Mensual Renta Anual Sugerida', resumenFiscal.provisionMensualRentaAnual],
+    ['TOTAL LIQUIDACIÓN MENSUAL ESTIMADA (IGV + Renta)', resumenFiscal.totalImpuestosEstimados],
     ['Ratio de Escudo Fiscal (Facturas vs Ventas)', `${resumenFiscal.ratioEscudoFiscal.toFixed(1)}%`]
   ];
 
   const wsResumen = XLSX.utils.aoa_to_sheet(dataResumen);
   wsResumen['!cols'] = [{ wch: 48 }, { wch: 25 }];
-  XLSX.utils.book_append_sheet(wb, wsResumen, 'Resumen Socio & SUNAT');
+  agregarHoja(wsResumen, 'Resumen Socio & SUNAT');
 
   // ==========================================
   // HOJA 2: CONTROL DE GASTOS CAJA CHICA
@@ -111,12 +133,12 @@ export function exportarReporteCompletoExcel(
     c.detalleGasto,
     c.tipoGasto,
     c.observaciones || '',
-    c.esDeducibleIGV ? 'SÍ (Factura)' : 'NO'
+    tieneCredito(c) ? 'SÍ (Factura)' : 'NO'
   ]);
 
   const totalCaja = cajaChica.reduce((sum, c) => sum + Number(c.importePagado || 0), 0);
   const totalFacturasCaja = cajaChica
-    .filter(c => c.esDeducibleIGV)
+    .filter(tieneCredito)
     .reduce((sum, c) => sum + Number(c.importePagado || 0), 0);
 
   const dataCaja = [
@@ -136,7 +158,7 @@ export function exportarReporteCompletoExcel(
     { wch: 6 }, { wch: 12 }, { wch: 18 }, { wch: 20 }, { wch: 20 },
     { wch: 16 }, { wch: 28 }, { wch: 28 }, { wch: 32 }, { wch: 30 }, { wch: 14 }
   ];
-  XLSX.utils.book_append_sheet(wb, wsCaja, 'Caja Chica');
+  agregarHoja(wsCaja, 'Caja Chica');
 
   // ==========================================
   // HOJA 3: FACTURAS POR PAGAR A PROVEEDORES
@@ -169,9 +191,9 @@ export function exportarReporteCompletoExcel(
     p.banco || ''
   ]);
 
-  const totalProveedores = facturasProveedores.reduce((sum, p) => sum + Number(p.total || 0), 0);
-  const totalBaseProv = facturasProveedores.reduce((sum, p) => sum + Number(p.valorVenta || 0), 0);
-  const totalIgvProv = facturasProveedores.reduce((sum, p) => sum + Number(p.igv || 0), 0);
+  const totalProveedores = facturasProveedores.reduce((sum, p) => sum + valorProv(p, p.total), 0);
+  const totalBaseProv = facturasProveedores.reduce((sum, p) => sum + valorProv(p, p.valorVenta), 0);
+  const totalIgvProv = facturasProveedores.reduce((sum, p) => sum + valorProv(p, p.igv), 0);
 
   const dataProv = [
     ['REPORTE DE FACTURAS POR PAGAR A PROVEEDORES - PUNHSHI S.A.C.'],
@@ -190,7 +212,7 @@ export function exportarReporteCompletoExcel(
     { wch: 14 }, { wch: 12 }, { wch: 12 }, { wch: 10 }, { wch: 14 },
     { wch: 16 }, { wch: 18 }, { wch: 12 }
   ];
-  XLSX.utils.book_append_sheet(wb, wsProv, 'Proveedores CxP');
+  agregarHoja(wsProv, 'Proveedores CxP');
 
   // ==========================================
   // HOJA 4: REGISTRO DE VENTAS DIARIAS
@@ -212,7 +234,7 @@ export function exportarReporteCompletoExcel(
     v.didi || 0,
     v.totalVenta,
     v.totalComisionesDescontadas || 0,
-    v.totalVentaLiquida || v.totalVenta,
+    v.totalVentaLiquida ?? v.totalVenta,
     v.ventaDeclaradaFactura || 0,
     v.ventaDeclaradaBoleta || 0,
     v.observaciones || ''
@@ -220,7 +242,10 @@ export function exportarReporteCompletoExcel(
 
   const totalVentasSum = ventas.reduce((sum, v) => sum + Number(v.totalVenta || 0), 0);
   const totalComisionesSum = ventas.reduce((sum, v) => sum + Number(v.totalComisionesDescontadas || 0), 0);
-  const totalLiquidasSum = ventas.reduce((sum, v) => sum + Number(v.totalVentaLiquida || v.totalVenta || 0), 0);
+  const totalLiquidasSum = ventas.reduce((sum, v) => sum + Number(v.totalVentaLiquida ?? v.totalVenta ?? 0), 0);
+
+  const sumaVentas = (campo: (v: VentaDiaria) => number | undefined) =>
+    ventas.reduce((sum, v) => sum + Number(campo(v) || 0), 0);
 
   const dataVentas = [
     ['REGISTRO DE VENTAS DIARIAS - PUNHSHI S.A.C.'],
@@ -229,7 +254,10 @@ export function exportarReporteCompletoExcel(
     headersVentas,
     ...rowsVentas,
     [],
-    ['TOTALES:', '', '', '', '', '', '', totalVentasSum, totalComisionesSum, totalLiquidasSum, '', '', '']
+    ['TOTALES:', sumaVentas(v => v.tarjeta), sumaVentas(v => v.efectivo), sumaVentas(v => v.yapePlin),
+      sumaVentas(v => v.rappi), sumaVentas(v => v.pedidosYa), sumaVentas(v => v.didi),
+      totalVentasSum, totalComisionesSum, totalLiquidasSum,
+      sumaVentas(v => v.ventaDeclaradaFactura), sumaVentas(v => v.ventaDeclaradaBoleta), '']
   ];
 
   const wsVentas = XLSX.utils.aoa_to_sheet(dataVentas);
@@ -238,7 +266,7 @@ export function exportarReporteCompletoExcel(
     { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 24 },
     { wch: 24 }, { wch: 24 }, { wch: 16 }, { wch: 16 }, { wch: 30 }
   ];
-  XLSX.utils.book_append_sheet(wb, wsVentas, 'Ventas Diarias');
+  agregarHoja(wsVentas, 'Ventas Diarias');
 
   // ==========================================
   // HOJA 5: GASTOS ESTRUCTURALES (FIJOS/VARIABLES)
@@ -265,7 +293,7 @@ export function exportarReporteCompletoExcel(
 
     const wsGastosEst = XLSX.utils.aoa_to_sheet(dataGastosEst);
     wsGastosEst['!cols'] = [{ wch: 30 }, { wch: 25 }, { wch: 14 }, { wch: 14 }, { wch: 12 }, { wch: 16 }, { wch: 12 }, { wch: 12 }];
-    XLSX.utils.book_append_sheet(wb, wsGastosEst, 'Gastos Estructurales');
+    agregarHoja(wsGastosEst, 'Gastos Estructurales');
   }
 
   // Descargar archivo en el navegador

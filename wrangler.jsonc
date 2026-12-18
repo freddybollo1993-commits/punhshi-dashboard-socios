@@ -1,0 +1,24 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "punhshi-dashboard-socios",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  // Sin enlaces por versión: las versiones antiguas (sin contraseña) no deben quedar accesibles
+  "preview_urls": false,
+  "assets": {
+    "directory": "./out",
+    "binding": "ASSETS",
+    // Todo pasa por el servidor para exigir sesión, también los archivos estáticos
+    "run_worker_first": true,
+    "not_found_handling": "404-page"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "punhshi-dashboard",
+      "database_id": "7ae50f34-8e29-4b89-9d1a-16802d47daee",
+      "migrations_dir": "migrations"
+    }
+  ]
+}

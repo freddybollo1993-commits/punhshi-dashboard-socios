@@ -112,6 +112,7 @@ export interface GastoEstructural {
   monto: number;
   esDeducibleIGV: boolean;
   diaVencimiento?: number; // Día del mes (1 a 31)
+  fecha?: string; // YYYY-MM-DD, define el mes de un gasto único
   activo: boolean;
   observaciones?: string;
 }
@@ -154,6 +155,7 @@ export interface AsignacionFondoCaja {
 export interface BalanceCajaChica {
   totalFondosAsignados: number;
   totalGastosRendidos: number;
+  saldoAnterior: number;
   saldoDisponibleEnCaja: number;
   porcentajeConsumido: number;
   estaCuadrado: boolean;

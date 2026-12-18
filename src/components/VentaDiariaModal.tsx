@@ -1,9 +1,11 @@
 'use client';
 
+import { fechaLocalHoy } from '@/lib/fechas';
 import React, { useState } from 'react';
 import { CheckCircle2, X, Calendar, CreditCard, Banknote, Smartphone } from 'lucide-react';
 import { VentaDiaria } from '@/types';
-import { getConfiguracion } from '@/lib/storage';
+import { getConfiguracion, getVentasDiarias } from '@/lib/storage';
+import { comisionesVenta, leerInput, redondear } from '@/lib/calculos';
 
 interface VentaDiariaModalProps {
   isOpen: boolean;
@@ -19,7 +21,7 @@ export default function VentaDiariaModal({
   initialDate
 }: VentaDiariaModalProps) {
   const cfg = getConfiguracion();
-  const [fecha, setFecha] = useState<string>(initialDate || new Date().toISOString().slice(0, 10));
+  const [fecha, setFecha] = useState<string>(initialDate || fechaLocalHoy());
   const [tarjeta, setTarjeta] = useState<number | ''>('');
   const [efectivo, setEfectivo] = useState<number | ''>('');
   const [yapePlin, setYapePlin] = useState<number | ''>('');
@@ -43,11 +45,8 @@ export default function VentaDiariaModal({
   const totalVentaBruta = tarjetaNum + efectivoNum + yapePlinNum + deliveryTotal;
 
   // Cálculo en tiempo real de comisiones descontadas según porcentajes configurados
-  const comisionPos = tarjetaNum * (cfg.comisionPOS / 100);
-  const comisionRappi = rappiNum * (cfg.comisionRappi / 100);
-  const comisionPedidos = pedidosYaNum * (cfg.comisionPedidosYa / 100);
-  const comisionDidi = didiNum * (cfg.comisionDidi / 100);
-  const totalComisiones = comisionPos + comisionRappi + comisionPedidos + comisionDidi;
+  const totalComisiones = comisionesVenta(
+    { tarjeta: tarjetaNum, rappi: rappiNum, pedidosYa: pedidosYaNum, didi: didiNum }, cfg);
   const totalVentaLiquida = totalVentaBruta - totalComisiones;
 
   const handleAutoFillDeclaradas = (ratioFacturas: number = 0.35) => {
@@ -66,6 +65,14 @@ export default function VentaDiariaModal({
       return;
     }
 
+    if (getVentasDiarias().some(v => v.fecha === fecha) &&
+        !confirm(`Ya hay una venta registrada el ${fecha}. ¿Reemplazarla?`)) {
+      return;
+    }
+
+    // Si no se indica nada se reparte 35/65; si se llena un campo, el otro es 0
+    const sinDeclarar = ventaDeclaradaFactura === '' && ventaDeclaradaBoleta === '';
+
     onSaveVenta({
       fecha,
       tarjeta: tarjetaNum,
@@ -77,8 +84,8 @@ export default function VentaDiariaModal({
       deliveryApps: deliveryTotal,
       totalComisionesDescontadas: totalComisiones,
       totalVentaLiquida,
-      ventaDeclaradaFactura: Number(ventaDeclaradaFactura) || (totalVentaBruta * 0.35),
-      ventaDeclaradaBoleta: Number(ventaDeclaradaBoleta) || (totalVentaBruta * 0.65),
+      ventaDeclaradaFactura: sinDeclarar ? redondear(totalVentaBruta * 0.35) : Number(ventaDeclaradaFactura),
+      ventaDeclaradaBoleta: sinDeclarar ? redondear(totalVentaBruta * 0.65) : Number(ventaDeclaradaBoleta),
       observaciones
     });
 
@@ -139,10 +146,11 @@ export default function VentaDiariaModal({
                 </label>
                 <input
                   type="number"
+                  min="0"
                   step="0.01"
                   placeholder="0.00"
                   value={tarjeta}
-                  onChange={(e) => setTarjeta(parseFloat(e.target.value) || '')}
+                  onChange={(e) => setTarjeta(leerInput(e.target.value))}
                   className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-white font-semibold outline-none focus:border-amber-500"
                 />
               </div>
@@ -154,10 +162,11 @@ export default function VentaDiariaModal({
                 </label>
                 <input
                   type="number"
+                  min="0"
                   step="0.01"
                   placeholder="0.00"
                   value={efectivo}
-                  onChange={(e) => setEfectivo(parseFloat(e.target.value) || '')}
+                  onChange={(e) => setEfectivo(leerInput(e.target.value))}
                   className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-white font-semibold outline-none focus:border-emerald-500"
                 />
               </div>
@@ -169,10 +178,11 @@ export default function VentaDiariaModal({
                 </label>
                 <input
                   type="number"
+                  min="0"
                   step="0.01"
                   placeholder="0.00"
                   value={yapePlin}
-                  onChange={(e) => setYapePlin(parseFloat(e.target.value) || '')}
+                  onChange={(e) => setYapePlin(leerInput(e.target.value))}
                   className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-white font-semibold outline-none focus:border-purple-500"
                 />
               </div>
@@ -193,10 +203,11 @@ export default function VentaDiariaModal({
                 </label>
                 <input
                   type="number"
+                  min="0"
                   step="0.01"
                   placeholder="0.00"
                   value={rappi}
-                  onChange={(e) => setRappi(parseFloat(e.target.value) || '')}
+                  onChange={(e) => setRappi(leerInput(e.target.value))}
                   className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-white font-semibold outline-none focus:border-rose-500"
                 />
               </div>
@@ -208,10 +219,11 @@ export default function VentaDiariaModal({
                 </label>
                 <input
                   type="number"
+                  min="0"
                   step="0.01"
                   placeholder="0.00"
                   value={pedidosYa}
-                  onChange={(e) => setPedidosYa(parseFloat(e.target.value) || '')}
+                  onChange={(e) => setPedidosYa(leerInput(e.target.value))}
                   className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-white font-semibold outline-none focus:border-rose-500"
                 />
               </div>
@@ -223,10 +235,11 @@ export default function VentaDiariaModal({
                 </label>
                 <input
                   type="number"
+                  min="0"
                   step="0.01"
                   placeholder="0.00"
                   value={didi}
-                  onChange={(e) => setDidi(parseFloat(e.target.value) || '')}
+                  onChange={(e) => setDidi(leerInput(e.target.value))}
                   className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-white font-semibold outline-none focus:border-rose-500"
                 />
               </div>
@@ -269,10 +282,11 @@ export default function VentaDiariaModal({
                 <label className="block text-slate-400 text-[11px] mb-1">Emitido con FACTURA</label>
                 <input
                   type="number"
+                  min="0"
                   step="0.01"
                   placeholder="0.00"
                   value={ventaDeclaradaFactura}
-                  onChange={(e) => setVentaDeclaradaFactura(parseFloat(e.target.value) || '')}
+                  onChange={(e) => setVentaDeclaradaFactura(leerInput(e.target.value))}
                   className="w-full bg-slate-800 border border-slate-700 rounded-lg p-2 text-white outline-none focus:border-amber-500"
                 />
               </div>
@@ -280,15 +294,20 @@ export default function VentaDiariaModal({
                 <label className="block text-slate-400 text-[11px] mb-1">Emitido con BOLETA</label>
                 <input
                   type="number"
+                  min="0"
                   step="0.01"
                   placeholder="0.00"
                   value={ventaDeclaradaBoleta}
-                  onChange={(e) => setVentaDeclaradaBoleta(parseFloat(e.target.value) || '')}
+                  onChange={(e) => setVentaDeclaradaBoleta(leerInput(e.target.value))}
                   className="w-full bg-slate-800 border border-slate-700 rounded-lg p-2 text-white outline-none focus:border-amber-500"
                 />
               </div>
             </div>
           </div>
+
+          <p className="text-[11px] text-slate-500">
+            Si dejas los dos vacíos se declara el total (35% factura / 65% boleta). Si llenas uno, el otro cuenta como 0.
+          </p>
 
           {/* Observaciones */}
           <div>

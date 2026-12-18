@@ -1,36 +1,50 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Dashboard de socios — PUNHSHI S.A.C.
 
-## Getting Started
+Control de ventas, caja chica, proveedores, resumen fiscal y exportación a Excel.
+Next.js (exportación estática) + React + TypeScript + Tailwind, con un Worker de Cloudflare y base D1.
 
-First, run the development server:
+- **Administrador:** carga, edita y elimina.
+- **Socios:** consultan y marcan cada gasto como *Conforme* u *Observado*.
+
+Todo el sitio exige usuario y contraseña. Los datos y las fotos se guardan en D1.
+
+## Accesos
+
+Las contraseñas están en `.env`, solo en el equipo que las creó (git lo ignora). Al servidor se envía una huella de cada una.
+Guarda una copia del archivo en un lugar seguro.
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm run usuarios
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Genera las claves que falten y aplica los cambios. Para cambiar una clave, edítala en `.env` y vuelve a ejecutarlo
+(cierra las sesiones abiertas). La lista de usuarios está en `scripts/usuarios.mjs`.
+Si se pierde `.env`, al ejecutarlo se generan claves nuevas; los datos no se pierden.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Desarrollo
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```bash
+npm ci
+npm run dev
+```
 
-## Learn More
+`npm run dev` no tiene servidor: trabaja solo con datos locales del navegador, como administrador.
 
-To learn more about Next.js, take a look at the following resources:
+## Comprobaciones
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+```bash
+npm run lint
+npm run build
+```
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## Publicar
 
-## Deploy on Vercel
+```bash
+npx wrangler login
+npx wrangler d1 migrations apply punhshi-dashboard --remote
+npm run deploy
+```
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## Respaldos
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Desde la pestaña **Exportación Excel**: descarga registros y fotos.

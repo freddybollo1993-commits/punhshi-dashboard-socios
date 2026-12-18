@@ -6,6 +6,7 @@ import {
   ShieldCheck, 
   Plus, 
   Trash2, 
+  Pencil,
   CheckCircle2, 
   Building, 
   AlertCircle
@@ -24,6 +25,8 @@ import {
   deleteGastoEstructural, 
   toggleGastoEstructural
 } from '@/lib/storage';
+import { montoEnPeriodo, noNegativo, leerInput } from '@/lib/calculos';
+import { fechaLocalHoy } from '@/lib/fechas';
 
 interface ConfiguracionViewProps {
   config: ConfiguracionFinanciera;
@@ -31,6 +34,8 @@ interface ConfiguracionViewProps {
   onConfigUpdated: (newConfig: ConfiguracionFinanciera) => void;
   onGastosUpdated: (gastos: GastoEstructural[]) => void;
   onLimpiarDatos: () => void;
+  periodo: string;
+  onEditarGasto: (gasto: GastoEstructural) => void;
 }
 
 export default function ConfiguracionView({
@@ -38,16 +43,18 @@ export default function ConfiguracionView({
   gastosEstructurales,
   onConfigUpdated,
   onGastosUpdated,
-  onLimpiarDatos
+  onLimpiarDatos,
+  periodo,
+  onEditarGasto
 }: ConfiguracionViewProps) {
   // Config form state
-  const [tasaIGV, setTasaIGV] = useState(config.tasaIGV || 10.5);
-  const [tasaIGVCompras, setTasaIGVCompras] = useState(config.tasaIGVCompras || 18.0);
+  const [tasaIGV, setTasaIGV] = useState(config.tasaIGV ?? 10.5);
+  const [tasaIGVCompras, setTasaIGVCompras] = useState(config.tasaIGVCompras ?? 18.0);
   const [comisionPOS, setComisionPOS] = useState(config.comisionPOS);
   const [comisionRappi, setComisionRappi] = useState(config.comisionRappi);
   const [comisionPedidosYa, setComisionPedidosYa] = useState(config.comisionPedidosYa);
   const [comisionDidi, setComisionDidi] = useState(config.comisionDidi);
-  const [tasaPagoCuentaRenta, setTasaPagoCuentaRenta] = useState(config.tasaPagoCuentaRenta || 1.0);
+  const [tasaPagoCuentaRenta, setTasaPagoCuentaRenta] = useState(config.tasaPagoCuentaRenta ?? 1.0);
   const [uitVigente, setUitVigente] = useState(config.uitVigente || 5350);
   const [mensajeGuardado, setMensajeGuardado] = useState(false);
 
@@ -64,13 +71,13 @@ export default function ConfiguracionView({
   const handleSaveConfig = (e: React.FormEvent) => {
     e.preventDefault();
     const updated: ConfiguracionFinanciera = {
-      tasaIGV: Number(tasaIGV) || 10.5,
-      tasaIGVCompras: Number(tasaIGVCompras) || 18.0,
-      comisionPOS: Number(comisionPOS) || 0,
-      comisionRappi: Number(comisionRappi) || 0,
-      comisionPedidosYa: Number(comisionPedidosYa) || 0,
-      comisionDidi: Number(comisionDidi) || 0,
-      tasaPagoCuentaRenta: Number(tasaPagoCuentaRenta) || 1.0,
+      tasaIGV: noNegativo(tasaIGV),
+      tasaIGVCompras: noNegativo(tasaIGVCompras),
+      comisionPOS: noNegativo(comisionPOS),
+      comisionRappi: noNegativo(comisionRappi),
+      comisionPedidosYa: noNegativo(comisionPedidosYa),
+      comisionDidi: noNegativo(comisionDidi),
+      tasaPagoCuentaRenta: noNegativo(tasaPagoCuentaRenta),
       uitVigente: Number(uitVigente) || 5350
     };
     saveConfiguracion(updated);
@@ -95,6 +102,7 @@ export default function ConfiguracionView({
       diaVencimiento: Number(diaVencimiento) || 1,
       esDeducibleIGV,
       activo: true,
+      fecha: fechaLocalHoy(),
       observaciones: observacionesGasto.trim() || undefined
     });
 
@@ -118,12 +126,7 @@ export default function ConfiguracionView({
   // Calcular impacto mensual de gastos estructurales activos
   const totalMensualEstructural = gastosEstructurales
     .filter(g => g.activo)
-    .reduce((sum, g) => {
-      let m = Number(g.monto || 0);
-      if (g.frecuencia === 'QUINCENAL') m *= 2;
-      else if (g.frecuencia === 'ANUAL') m /= 12;
-      return sum + m;
-    }, 0);
+    .reduce((sum, g) => sum + montoEnPeriodo(g, periodo), 0);
 
   return (
     <div className="space-y-8 max-w-6xl mx-auto">
@@ -404,7 +407,7 @@ export default function ConfiguracionView({
           <div className="p-2.5 bg-purple-950/40 border border-purple-800/40 rounded-xl text-right">
             <span className="text-[11px] text-purple-300 block">Total Compromisos Mensuales:</span>
             <span className="text-base font-black text-purple-200">
-              S/ {totalMensualEstructural.toLocaleString('es-PE', { minimumFractionDigits: 2 })}
+              S/ {totalMensualEstructural.toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </span>
           </div>
         </div>
@@ -484,7 +487,7 @@ export default function ConfiguracionView({
                 step="0.01"
                 placeholder="0.00"
                 value={montoGasto}
-                onChange={(e) => setMontoGasto(parseFloat(e.target.value) || '')}
+                onChange={(e) => setMontoGasto(leerInput(e.target.value))}
                 className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2.5 text-amber-300 font-bold outline-none focus:border-purple-500"
                 required
               />
@@ -590,9 +593,18 @@ export default function ConfiguracionView({
                         {g.activo ? 'ACTIVO' : 'PAUSADO'}
                       </button>
                     </td>
-                    <td className="py-2.5 px-3 text-right">
+                    <td className="py-2.5 px-3 text-right whitespace-nowrap">
                       <button
-                        onClick={() => handleDeleteGasto(g.id)}
+                        onClick={() => onEditarGasto(g)}
+                        className="text-slate-500 hover:text-amber-400 p-1 rounded transition"
+                        title="Editar compromiso"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        onClick={() => {
+                          if (confirm(`¿Eliminar "${g.nombre}"? No se puede deshacer.`)) handleDeleteGasto(g.id);
+                        }}
                         className="text-slate-500 hover:text-rose-400 p-1 rounded transition"
                         title="Eliminar compromiso"
                       >
@@ -623,11 +635,7 @@ export default function ConfiguracionView({
         </div>
 
         <button
-          onClick={() => {
-            if (confirm('¿Estás seguro de que deseas limpiar todas las tablas para iniciar completamente en blanco?')) {
-              onLimpiarDatos();
-            }
-          }}
+          onClick={onLimpiarDatos}
           className="px-4 py-2 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 rounded-xl font-bold transition flex items-center gap-1.5"
         >
           <Trash2 className="w-4 h-4" /> Limpiar Todo y Dejar en Blanco

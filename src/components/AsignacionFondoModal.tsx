@@ -1,8 +1,10 @@
 'use client';
 
+import { fechaLocalHoy } from '@/lib/fechas';
 import React, { useState } from 'react';
 import { Wallet, CheckCircle2, X, Calendar, CreditCard, Banknote } from 'lucide-react';
 import { AsignacionFondoCaja } from '@/types';
+import { leerInput } from '@/lib/calculos';
 
 interface AsignacionFondoModalProps {
   isOpen: boolean;
@@ -15,7 +17,7 @@ export default function AsignacionFondoModal({
   onClose,
   onSaveFondo
 }: AsignacionFondoModalProps) {
-  const [fecha, setFecha] = useState<string>(new Date().toISOString().slice(0, 10));
+  const [fecha, setFecha] = useState<string>(fechaLocalHoy());
   const [tarjeta, setTarjeta] = useState<number | ''>('');
   const [efectivo, setEfectivo] = useState<number | ''>(1000);
   const [motivo, setMotivo] = useState<string>('Reposición de Fondo de Caja Chica');
@@ -94,10 +96,11 @@ export default function AsignacionFondoModal({
                 </label>
                 <input
                   type="number"
+                  min="0"
                   step="0.01"
                   placeholder="0.00"
                   value={efectivo}
-                  onChange={(e) => setEfectivo(parseFloat(e.target.value) || '')}
+                  onChange={(e) => setEfectivo(leerInput(e.target.value))}
                   className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-white font-bold outline-none focus:border-amber-500"
                 />
               </div>
@@ -108,10 +111,11 @@ export default function AsignacionFondoModal({
                 </label>
                 <input
                   type="number"
+                  min="0"
                   step="0.01"
                   placeholder="0.00"
                   value={tarjeta}
-                  onChange={(e) => setTarjeta(parseFloat(e.target.value) || '')}
+                  onChange={(e) => setTarjeta(leerInput(e.target.value))}
                   className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-white font-bold outline-none focus:border-amber-500"
                 />
               </div>

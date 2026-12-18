@@ -1,4 +1,5 @@
-import { TipoComprobanteCaja } from '@/types';
+import { fechaLocalHoy } from '@/lib/fechas';
+import { TipoComprobanteCaja, EMPRESA_PUNHSHI } from '@/types';
 
 export interface OCRParsedResult {
   tipoComprobante: TipoComprobanteCaja;
@@ -9,6 +10,7 @@ export interface OCRParsedResult {
   importeTotal: number;
   baseImponible: number;
   montoIGV: number;
+  tasaIGV: number; // 18, 10.5, 10 o 0
   esDeducibleIGV: boolean;
   esDeducibleRenta: boolean;
   alertaBancarizacion: boolean;
@@ -96,22 +98,44 @@ function extractTotalFromPeruvianWords(text: string): number | null {
   return null;
 }
 
+// Importe con o sin separador de miles: 1,250.00 · 1.250,00 · 1 250.00 · 71.00 · 71
+const MONTO = "\\d{1,3}(?:[.,]\\d{3})+(?:[.,]\\d{1,2})?(?!\\d)|\\d+(?:[.,]\\d{1,2})?";
+
+export function parseMonto(valor: string): number {
+  const limpio = valor.replace(/\s/g, '');
+  const decimales = limpio.match(/[.,](\d{1,2})$/);
+  const entero = (decimales ? limpio.slice(0, -decimales[0].length) : limpio).replace(/[.,]/g, '');
+  return parseFloat(decimales ? entero + '.' + decimales[1] : entero);
+}
+
 /**
  * Limpia y normaliza el texto extraído por OCR para tolerar imperfecciones de tickets térmicos
  */
 function normalizeOCRText(raw: string): string {
   let text = raw.toUpperCase();
 
-  // 1. Normalizar decimales con dos puntos (común en impresoras térmicas matriciales: 71:00 -> 71.00)
-  text = text.replace(/(\d+)[:](\d{2})(?!\d)/g, '$1.$2');
+  // 1. Decimales con dos puntos (impresoras térmicas: 71:00 -> 71.00), sin tocar horas (14:35:00)
+  text = text.replace(/(?<![\d:])(\d+):(\d{2})(?![\d:])(?=\s*(?:\n|$))/g, '$1.$2');
 
-  // 2. Normalizar símbolos monetarios confusos ($/, 5/, S/., $/ ) a "S/ "
-  text = text.replace(/(\$|\bS|\b5)\s*[\/\|\\.]\s*/gi, 'S/ ');
+  // 2. Símbolo monetario mal leído ($/, S/., 5/) a "S/ ", solo si sigue un importe
+  text = text.replace(/(?:\$|\bS)\s*[\/|\\]\s*\.?\s*(?=\d)/g, 'S/ ');
+  text = text.replace(/(?<![\d.,\/-])5\/\s*(?=\d+[.,]\d{2})/g, 'S/ ');
 
-  // 3. Normalizar espacios dentro de decimales (ej. 71 . 00 -> 71.00)
-  text = text.replace(/(\d+)\s*[.,]\s*(\d{2})(?!\d)/g, '$1.$2');
+  // 3. Espacios alrededor del separador decimal (71 . 00 -> 71.00)
+  text = text.replace(/(\d)[ \t]*([.,])[ \t]+(\d{2})(?!\d)/g, '$1$2$3');
+  text = text.replace(/(\d)[ \t]+([.,])[ \t]*(\d{2})(?!\d)/g, '$1$2$3');
 
   return text;
+}
+
+// Devuelve el último importe que sigue a alguna de las etiquetas
+function buscarImporte(text: string, etiquetas: string): number {
+  const re = new RegExp(
+    '(?<!SUB[ \\t-]*)\\b(?:' + etiquetas + ')[ \\t]*(?:\\([ \\t]*S\\/[ \\t]*\\))?[ \\t:=]*(?:S\\/[ \\t]*|PEN[ \\t]*|SOLES[ \\t]*)?(' + MONTO + ')(?![\\d.,]*[ \\t]*%)',
+    'g'
+  );
+  const hallados = [...text.matchAll(re)];
+  return hallados.length ? parseMonto(hallados[hallados.length - 1][1]) : 0;
 }
 
 export function parseReceiptText(rawText: string): OCRParsedResult {
@@ -119,8 +143,8 @@ export function parseReceiptText(rawText: string): OCRParsedResult {
   const advertencias: string[] = [];
 
   // 1. Detectar RUC (11 dígitos, comienza con 10 o 20) o DNI (8 dígitos)
-  const rucMatch = text.match(/\b(10\d{9}|20\d{9})\b/);
-  const rucEmisor = rucMatch ? rucMatch[1] : '';
+  // El RUC propio aparece como cliente: se descarta
+  const rucEmisor = (text.match(/\b(?:10|20)\d{9}\b/g) || []).find(r => r !== EMPRESA_PUNHSHI.ruc) || '';
 
   // 2. Tipo de Comprobante y Doble Escudo Fiscal (IGV Mensual vs Renta Anual)
   let tipoComprobante: OCRParsedResult['tipoComprobante'] = 'BOLETA';
@@ -188,7 +212,7 @@ export function parseReceiptText(rawText: string): OCRParsedResult {
   }
 
   // 4. Fecha de Emisión (DD/MM/YYYY o YYYY-MM-DD o DD-MM-YYYY)
-  let fechaEmision = new Date().toISOString().slice(0, 10);
+  let fechaEmision = fechaLocalHoy();
   const dateMatch = text.match(/(\d{2})[\/\-\.](\d{2})[\/\-\.](\d{4})/) || text.match(/(\d{4})[\/\-](\d{2})[\/\-](\d{2})/);
   if (dateMatch) {
     if (dateMatch[1].length === 4) {
@@ -204,12 +228,11 @@ export function parseReceiptText(rawText: string): OCRParsedResult {
   // A. Extraer total escrito en letras según SUNAT ("SON SETENTA Y UN CON 00/100 SOLES")
   const totalFromWords = extractTotalFromPeruvianWords(rawText);
 
-  // B. Buscar la línea explícita de TOTAL en el texto normalizado
-  const totalLineMatch = text.match(/(?:TOTAL|IMPORTE\s*TOTAL|TOTAL\s*A\s*PAGAR|TOTAL\s*VENTA|IMPORTE|NETO\s*A\s*PAGAR)\s*[:=\s]*(?:S\/\s*|\$\/\s*|PEN\s*|SOLES\s*)?([0-9]+(?:[\.,][0-9]{2})?)/i);
-  let totalFromLine = 0;
-  if (totalLineMatch) {
-    totalFromLine = parseFloat(totalLineMatch[1].replace(',', '.'));
-  }
+  // B. Buscar la línea explícita de TOTAL (nunca SUBTOTAL)
+  const totalFromLine =
+    buscarImporte(text, 'IMPORTE[ \\t]*TOTAL|TOTAL[ \\t]*A[ \\t]*PAGAR|TOTAL[ \\t]*VENTA|NETO[ \\t]*A[ \\t]*PAGAR') ||
+    buscarImporte(text, 'TOTAL') ||
+    buscarImporte(text, 'IMPORTE');
 
   // C. Conciliar o seleccionar el total más fidedigno
   if (totalFromWords && totalFromWords > 0) {
@@ -227,47 +250,42 @@ export function parseReceiptText(rawText: string): OCRParsedResult {
     importeTotal = totalFromLine;
   } else {
     // D. Si no hay línea explícita ni letras, buscar importes con decimales válidos
-    const amounts = text.match(/(?:S\/\s*)?([0-9]+[\.][0-9]{2})/g) || [];
-    const parsedNumbers = amounts
-      .map(a => parseFloat(a.replace(/[^0-9\.]/g, '')))
-      .filter(n => !isNaN(n) && n > 0 && n < 100000);
+    const amounts = text.match(/(?<![\d.,])(?:\d{1,3}(?:[.,]\d{3})+|\d+)[.,]\d{2}(?![\d.,])/g) || [];
+    const parsedNumbers = amounts.map(parseMonto).filter(n => n > 0 && n < 100000);
 
     if (parsedNumbers.length > 0) {
       importeTotal = Math.max(...parsedNumbers);
     }
   }
 
-  // 5.1 Extracción o cálculo inteligente de IGV y Base Imponible
+  // 5.1 IGV y base imponible
   let baseImponible = 0;
   let montoIGV = 0;
+  let tasaIGV = 18;
 
-  // Intento 1: Buscar línea explícita de IGV e Impuestos en el ticket
-  const igvMatch = text.match(/(?:I\.?G\.?V\.?|IMPUESTO)\s*(?:\(?\s*\d+(?:[\.,]\d+)?\s*%\s*\)?)?\s*[:=\s]*(?:S\/\s*|\$\/\s*|PEN\s*)?([0-9]+(?:[\.,][0-9]{2})?)/i);
-  const baseMatch = text.match(/(?:OP\.?\s*GRAVADA|GRAVADA|BASE\s*IMPONIBLE|SUBTOTAL|VALOR\s*VENTA)\s*[:=\s]*(?:S\/\s*|\$\/\s*|PEN\s*)?([0-9]+(?:[\.,][0-9]{2})?)/i);
+  const tasaImpresa = text.match(/I\.?G\.?V\.?[^\n%]{0,8}?(10\.5|10|18)(?:[.,]0+)?\s*%/);
+  if (tasaImpresa) tasaIGV = Number(tasaImpresa[1]);
 
-  if (igvMatch) {
-    const parsedIGV = parseFloat(igvMatch[1].replace(',', '.'));
-    if (parsedIGV > 0 && parsedIGV < (importeTotal > 0 ? importeTotal : 100000)) {
-      montoIGV = parsedIGV;
-    }
-  }
+  const limite = importeTotal > 0 ? importeTotal : 100000;
+  const igvImpreso = buscarImporte(text, 'I\\.?G\\.?V\\.?(?:[ \\t]*\\(?[ \\t]*\\d+(?:[.,]\\d+)?[ \\t]*%[ \\t]*\\)?)?|IMPUESTO');
+  if (igvImpreso > 0 && igvImpreso < limite) montoIGV = igvImpreso;
 
-  if (baseMatch) {
-    const parsedBase = parseFloat(baseMatch[1].replace(',', '.'));
-    if (parsedBase > 0 && parsedBase <= (importeTotal > 0 ? importeTotal : 100000)) {
-      baseImponible = parsedBase;
-    }
-  }
+  const baseImpresa = buscarImporte(text, 'OP\\.?[ \\t]*GRAVADAS?|GRAVADA|BASE[ \\t]*IMPONIBLE|SUB[ \\t-]*TOTAL|VALOR[ \\t]*(?:DE[ \\t]*)?VENTA');
+  if (baseImpresa > 0 && baseImpresa <= limite) baseImponible = baseImpresa;
 
-  // Intento 2: Si no vino impreso explícitamente o es 0, desglosar matemáticamente desde el importe total
+  // Exonerado o inafecto sin IGV impreso
+  if (montoIGV <= 0 && /EXONERAD|INAFECT/.test(text) && !tasaImpresa) tasaIGV = 0;
+
   if (importeTotal > 0) {
-    if (montoIGV <= 0 && baseImponible <= 0) {
-      // Estándar comercial de compras e insumos (18% IGV)
-      baseImponible = parseFloat((importeTotal / 1.18).toFixed(2));
-      montoIGV = parseFloat((importeTotal - baseImponible).toFixed(2));
+    if (tasaIGV === 0) {
+      baseImponible = importeTotal;
+      montoIGV = 0;
     } else if (montoIGV > 0 && baseImponible <= 0) {
       baseImponible = parseFloat((importeTotal - montoIGV).toFixed(2));
-    } else if (baseImponible > 0 && montoIGV <= 0) {
+    } else if (baseImponible > 0 && montoIGV <= 0 && baseImponible < importeTotal) {
+      montoIGV = parseFloat((importeTotal - baseImponible).toFixed(2));
+    } else if (montoIGV <= 0) {
+      baseImponible = parseFloat((importeTotal / (1 + tasaIGV / 100)).toFixed(2));
       montoIGV = parseFloat((importeTotal - baseImponible).toFixed(2));
     }
   }
@@ -396,6 +414,7 @@ export function parseReceiptText(rawText: string): OCRParsedResult {
     importeTotal,
     baseImponible,
     montoIGV,
+    tasaIGV,
     esDeducibleIGV,
     esDeducibleRenta,
     alertaBancarizacion,

@@ -17,7 +17,12 @@ import {
   Plus,
   Wallet,
   Settings,
-  AlertCircle
+  AlertCircle,
+  Pencil,
+  Trash2,
+  Image as ImageIcon,
+  Upload,
+  X
 } from 'lucide-react';
 
 import { 
@@ -54,11 +59,29 @@ import {
   calculateBalanceCajaChica,
   getConfiguracion,
   getGastosEstructurales,
-  resetToSeedData 
+  getCategoriasGastos,
+  updateMovimientoCajaChica,
+  updateFacturaProveedor,
+  updateVentaDiaria,
+  updateAsignacionFondo,
+  updateGastoEstructural,
+  deleteMovimientoCajaChica,
+  deleteFacturaProveedor,
+  deleteVentaDiaria,
+  deleteAsignacionFondo,
+  resetToSeedData,
+  CLAVES
 } from '@/lib/storage';
+import { conectar, alFallarSync, sincronizar, hayPendientes, EstadoNube } from '@/lib/nube';
+import ValidacionView from '@/components/ValidacionView';
+import { borrarFoto, borrarTodasLasFotos, leerFoto } from '@/lib/fotos';
+import { descargarRespaldo, restaurarRespaldo } from '@/lib/respaldo';
+import { noBancarizado, esComprobanteConIGV } from '@/lib/calculos';
+import EditarRegistroModal, { CampoEdicion } from '@/components/EditarRegistroModal';
 
 import { calculateFiscalSummary } from '@/lib/taxEngine';
 import { calculateSalesProjection } from '@/lib/projectionsEngine';
+import { fechaLocalHoy, ultimoDiaDelMes, nombrePeriodo, listarPeriodos } from '@/lib/fechas';
 import { exportarReporteCompletoExcel } from '@/lib/excelExport';
 
 import OCRScannerModal from '@/components/OCRScannerModal';
@@ -68,10 +91,113 @@ import ConfiguracionView from '@/components/ConfiguracionView';
 
 const COLORS = ['#f59e0b', '#10b981', '#6366f1', '#ec4899', '#8b5cf6', '#14b8a6', '#f97316', '#06b6d4'];
 
-type TabType = 'DASHBOARD' | 'CAJA_CHICA' | 'PROVEEDORES' | 'VENTAS' | 'REPORTES' | 'CONFIGURACION';
+type TipoRegistro = 'caja' | 'proveedor' | 'venta' | 'fondo' | 'gasto';
+
+const TIPOS_DOC = [
+  'FACTURA', 'SERVICIOS PUBLICOS', 'BOLETA', 'RECIBO POR HONORARIOS', 'LIQUIDACION DE COMPRA',
+  'FORMULARIO 1683', 'NOTA DE VENTA', 'NOTA DE CREDITO', 'GUIA', 'RECIBO', 'OTRO'
+];
+const MEDIOS_PAGO = ['TRANSFERENCIA', 'TARJETA', 'YAPE_PLIN', 'CHEQUE', 'EFECTIVO'];
+
+const campo = (
+  clave: string,
+  etiqueta: string,
+  tipo: CampoEdicion['tipo'] = 'texto',
+  opciones?: (string | number)[],
+  requerido = tipo === 'fecha'
+): CampoEdicion => ({ clave, etiqueta, tipo, opciones, requerido });
+
+function camposDe(tipo: TipoRegistro): CampoEdicion[] {
+  switch (tipo) {
+    case 'caja': return [
+      campo('fecha', 'Fecha', 'fecha'),
+      campo('importePagado', 'Importe pagado (S/)', 'numero', undefined, true),
+      campo('tipoComprobante', 'Tipo de comprobante', 'lista', TIPOS_DOC),
+      campo('numeroComprobante', 'N° de comprobante'),
+      campo('proveedor', 'Proveedor / Beneficiario'),
+      campo('detalleGasto', 'Detalle del gasto'),
+      campo('tipoGasto', 'Tipo de gasto', 'lista', getCategoriasGastos()),
+      campo('medioPago', 'Medio de pago', 'lista', MEDIOS_PAGO),
+      campo('tasaIGVAplicada', 'Tasa de IGV (%)', 'lista', [18, 10.5, 10, 0]),
+      campo('esDeducibleIGV', 'Deduce IGV', 'casilla'),
+      campo('observaciones', 'Observaciones')
+    ];
+    case 'proveedor': return [
+      campo('fecha', 'Fecha', 'fecha'),
+      campo('total', 'Total (S/)', 'numero', undefined, true),
+      campo('tipoDocumento', 'Tipo de documento', 'lista', TIPOS_DOC),
+      campo('numeroDocumento', 'N° de documento'),
+      campo('ruc', 'RUC'),
+      campo('razonSocial', 'Razón social'),
+      campo('conceptoGasto', 'Concepto'),
+      campo('tipoGastos', 'Tipo de gasto', 'lista', getCategoriasGastos()),
+      campo('tasaIGVAplicada', 'Tasa de IGV (%)', 'lista', [18, 10.5, 10, 0]),
+      campo('medioPago', 'Medio de pago', 'lista', MEDIOS_PAGO),
+      campo('estatusPago', 'Estado de pago', 'lista', ['PENDIENTE', 'PAGADO', 'PARCIAL', 'ANULADO']),
+      campo('banco', 'Banco'),
+      campo('operacionPago', 'N° de operación')
+    ];
+    case 'venta': return [
+      campo('fecha', 'Fecha', 'fecha'),
+      campo('tarjeta', 'Tarjeta POS', 'numero'),
+      campo('efectivo', 'Efectivo', 'numero'),
+      campo('yapePlin', 'Yape / Plin', 'numero'),
+      campo('rappi', 'Rappi', 'numero'),
+      campo('pedidosYa', 'PedidosYa', 'numero'),
+      campo('didi', 'DiDi Food', 'numero'),
+      campo('ventaDeclaradaFactura', 'Declarado con factura', 'numero'),
+      campo('ventaDeclaradaBoleta', 'Declarado con boleta', 'numero'),
+      campo('observaciones', 'Observaciones')
+    ];
+    case 'fondo': return [
+      campo('fecha', 'Fecha', 'fecha'),
+      campo('tarjeta', 'Por tarjeta / transferencia', 'numero'),
+      campo('efectivo', 'En efectivo', 'numero'),
+      campo('motivo', 'Motivo'),
+      campo('responsable', 'Responsable')
+    ];
+    case 'gasto': return [
+      campo('nombre', 'Nombre / Concepto', 'texto', undefined, true),
+      campo('monto', 'Monto (S/)', 'numero', undefined, true),
+      campo('tipo', 'Naturaleza', 'lista', ['FIJO', 'VARIABLE']),
+      campo('frecuencia', 'Frecuencia', 'lista', ['MENSUAL', 'QUINCENAL', 'ANUAL', 'UNICO']),
+      campo('fecha', 'Fecha (para gasto único)', 'fecha', undefined, false),
+      campo('diaVencimiento', 'Día de pago', 'numero'),
+      campo('esDeducibleIGV', 'Tiene factura (deduce IGV)', 'casilla'),
+      campo('observaciones', 'Observaciones')
+    ];
+  }
+}
+
+const TITULOS: Record<TipoRegistro, string> = {
+  caja: 'Editar gasto de caja chica',
+  proveedor: 'Editar factura de proveedor',
+  venta: 'Editar venta del día',
+  fondo: 'Editar asignación de fondo',
+  gasto: 'Editar gasto fijo / variable'
+};
+
+function Acciones({ oculto, onEditar, onEliminar }: { oculto: boolean; onEditar: () => void; onEliminar: () => void }) {
+  if (oculto) return null;
+  return (
+    <div className="flex justify-end gap-1">
+      <button type="button" onClick={onEditar} title="Editar" aria-label="Editar" className="p-1 text-slate-500 hover:text-amber-400">
+        <Pencil className="w-3.5 h-3.5" />
+      </button>
+      <button type="button" onClick={onEliminar} title="Eliminar" aria-label="Eliminar" className="p-1 text-slate-500 hover:text-rose-400">
+        <Trash2 className="w-3.5 h-3.5" />
+      </button>
+    </div>
+  );
+}
+
+type TabType = 'DASHBOARD' | 'VALIDACION' | 'CAJA_CHICA' | 'PROVEEDORES' | 'VENTAS' | 'REPORTES' | 'CONFIGURACION';
 
 export default function DashboardSociosPage() {
   const [mounted, setMounted] = useState(false);
+  const [nube, setNube] = useState<EstadoNube | null>(null);
+  const [errorCarga, setErrorCarga] = useState<string | null>(null);
+  const [errorSync, setErrorSync] = useState<string | null>(null);
   const [cajaChica, setCajaChica] = useState<MovimientoCajaChica[]>([]);
   const [proveedores, setProveedores] = useState<FacturaProveedor[]>([]);
   const [ventas, setVentas] = useState<VentaDiaria[]>([]);
@@ -87,26 +213,59 @@ export default function DashboardSociosPage() {
   const [isVentaModalOpen, setIsVentaModalOpen] = useState(false);
   const [isFondoModalOpen, setIsFondoModalOpen] = useState(false);
   
+  const [editando, setEditando] = useState<{ tipo: TipoRegistro; registro: { id: string } } | null>(null);
+  const [fotoVisible, setFotoVisible] = useState<string | null>(null);
+
   // Filtros
-  const [periodoSeleccionado, setPeriodoSeleccionado] = useState('2025-05');
-  const [fechaInicioReporte, setFechaInicioReporte] = useState('2025-05-01');
-  const [fechaFinReporte, setFechaFinReporte] = useState('2025-05-31');
+  const [periodoSeleccionado, setPeriodoSeleccionado] = useState(() => fechaLocalHoy().slice(0, 7));
+  const [fechaInicioReporte, setFechaInicioReporte] = useState(() => `${fechaLocalHoy().slice(0, 7)}-01`);
+  const [fechaFinReporte, setFechaFinReporte] = useState(() => ultimoDiaDelMes(fechaLocalHoy().slice(0, 7)));
   const [filtroCategoriaCaja, setFiltroCategoriaCaja] = useState('TODAS');
   const [filtroTipoDocCaja, setFiltroTipoDocCaja] = useState('TODOS');
   const [busquedaCaja, setBusquedaCaja] = useState('');
 
-  // Carga inicial
+  // Carga inicial: primero los datos compartidos, luego la copia local
   useEffect(() => {
-    setMounted(true);
-    setCajaChica(getCajaChica());
-    setProveedores(getFacturasProveedores());
-    setVentas(getVentasDiarias());
-    setFondosCaja(getAsignacionesFondo());
-    setConfig(getConfiguracion());
-    setGastosEstructurales(getGastosEstructurales());
+    alFallarSync(setErrorSync);
+    conectar(Object.values(CLAVES)).then(estado => {
+      setNube(estado);
+      setCajaChica(getCajaChica());
+      setProveedores(getFacturasProveedores());
+      setVentas(getVentasDiarias());
+      setFondosCaja(getAsignacionesFondo());
+      setConfig(getConfiguracion());
+      setGastosEstructurales(getGastosEstructurales());
+      setMounted(true);
+    }).catch(err => setErrorCarga(err instanceof Error ? err.message : 'Error de conexión'));
+
+    const antesDeSalir = (e: BeforeUnloadEvent) => { if (hayPendientes()) e.preventDefault(); };
+    window.addEventListener('beforeunload', antesDeSalir);
+    return () => window.removeEventListener('beforeunload', antesDeSalir);
   }, []);
 
-  if (!mounted) return null;
+  if (!mounted) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-slate-300 flex flex-col items-center justify-center gap-3 p-6 text-center text-sm">
+        <p>{errorCarga ? `No se pudieron cargar los datos. ${errorCarga}` : 'Cargando datos…'}</p>
+        {errorCarga && (
+          <button type="button" onClick={() => window.location.reload()} className="px-4 py-2 bg-amber-500 text-slate-950 font-bold rounded-lg">
+            Reintentar
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  // Sin servidor (npm run dev) se trabaja en local como administrador
+  const esAdmin = !nube || nube.sesion.rol === 'ADMIN';
+
+  const salir = async () => {
+    if (hayPendientes() && !confirm('Hay cambios sin subir al servidor y se perderán. ¿Salir de todos modos?')) return;
+    Object.keys(localStorage).filter(k => k.startsWith('punhshi_')).forEach(k => localStorage.removeItem(k));
+    await borrarTodasLasFotos(false).catch(() => {});
+    await fetch('/api/logout', { method: 'POST', redirect: 'manual' }).catch(() => {});
+    window.location.href = '/login';
+  };
 
   // Cálculos dinámicos con tasas configurables y gastos estructurales
   const resumenFiscal = calculateFiscalSummary(
@@ -118,6 +277,7 @@ export default function DashboardSociosPage() {
     gastosEstructurales
   );
   const proyeccion = calculateSalesProjection(ventas, periodoSeleccionado, 45000);
+  const tasaRentaPct = config.tasaPagoCuentaRenta ?? 1.0;
   const balanceCaja = calculateBalanceCajaChica(cajaChica, fondosCaja, periodoSeleccionado);
 
   // Handlers para guardar nuevos registros
@@ -142,12 +302,81 @@ export default function DashboardSociosPage() {
   };
 
   const handleLimpiarTodo = () => {
+    if (!confirm('Se borrarán TODOS los datos: ventas, caja chica, fondos, facturas, gastos fijos, fotos y configuración. No se puede deshacer (descarga antes un respaldo desde Exportación Excel). ¿Continuar?')) {
+      return;
+    }
     resetToSeedData();
+    borrarTodasLasFotos().catch(err => console.error('No se pudieron borrar las fotos:', err));
+    setConfig(getConfiguracion());
     setCajaChica([]);
     setProveedores([]);
     setVentas([]);
     setFondosCaja([]);
     setGastosEstructurales([]);
+  };
+
+  const recargar = () => {
+    setCajaChica(getCajaChica());
+    setProveedores(getFacturasProveedores());
+    setVentas(getVentasDiarias());
+    setFondosCaja(getAsignacionesFondo());
+    setGastosEstructurales(getGastosEstructurales());
+  };
+
+  const eliminar = (descripcion: string, accion: () => void, fotoUrl?: string) => {
+    if (!confirm(`¿Eliminar ${descripcion}? No se puede deshacer.`)) return;
+    accion();
+    borrarFoto(fotoUrl).catch(err => console.error('No se pudo borrar la foto:', err));
+    recargar();
+  };
+
+  const guardarEdicion = (cambios: Record<string, unknown>): string | void => {
+    if (!editando) return;
+    const { id } = editando.registro;
+    if (editando.tipo === 'caja') updateMovimientoCajaChica(id, cambios);
+    else if (editando.tipo === 'proveedor') updateFacturaProveedor(id, cambios);
+    else if (editando.tipo === 'fondo') updateAsignacionFondo(id, cambios);
+    else if (editando.tipo === 'gasto') updateGastoEstructural(id, cambios);
+    else if (!updateVentaDiaria(id, cambios)) return 'Ya hay otra venta registrada en esa fecha.';
+    recargar();
+  };
+
+  const verFoto = async (ref: string) => {
+    const foto = await leerFoto(ref).catch(() => undefined);
+    if (foto) setFotoVisible(foto);
+    else alert('La foto ya no está disponible.');
+  };
+
+  const handleRestaurar = async (archivo: File) => {
+    if (!confirm('Los datos actuales se reemplazarán por los del respaldo. ¿Continuar?')) return;
+    try {
+      await restaurarRespaldo(await archivo.text());
+      window.location.reload();
+    } catch (err) {
+      alert(`No se pudo restaurar: ${err instanceof Error ? err.message : 'archivo no válido'}`);
+    }
+  };
+
+  const exportarExcel = (desde?: string, hasta?: string) => {
+    const enRango = <T extends { fecha: string }>(lista: T[]) => lista.filter(r =>
+      desde && hasta ? r.fecha >= desde && r.fecha <= hasta : r.fecha.startsWith(periodoSeleccionado));
+    const caja = enRango(cajaChica);
+    const prov = enRango(proveedores);
+    const vts = enRango(ventas);
+    const esRango = Boolean(desde && hasta);
+    exportarReporteCompletoExcel(
+      caja,
+      prov,
+      vts,
+      esRango
+        ? calculateFiscalSummary(caja, prov, vts, { desde: desde!, hasta: hasta! }, config, gastosEstructurales)
+        : resumenFiscal,
+      esRango ? null : proyeccion,
+      config,
+      gastosEstructurales,
+      esRango ? `Reporte_PUNHSHI_SAC_${desde}_al_${hasta}.xlsx` : `Reporte_PUNHSHI_SAC_${periodoSeleccionado}.xlsx`,
+      esRango ? `${desde} al ${hasta}` : nombrePeriodo(periodoSeleccionado)
+    );
   };
 
   // Toggle estado envío en caja chica
@@ -173,7 +402,7 @@ export default function DashboardSociosPage() {
         return {
           ...p,
           estatusPago: nuevoEstado as 'PENDIENTE' | 'PAGADO',
-          fechaPago: nuevoEstado === 'PAGADO' ? new Date().toISOString().slice(0, 10) : undefined
+          fechaPago: nuevoEstado === 'PAGADO' ? fechaLocalHoy() : undefined
         };
       }
       return p;
@@ -245,6 +474,12 @@ export default function DashboardSociosPage() {
               <p className="text-xs text-slate-400">
                 Dashboard Ejecutivo del Socio • SHIMAYA
               </p>
+              {nube && (
+                <p className="text-xs text-slate-300">
+                  {nube.sesion.nombre} ({esAdmin ? 'Administrador' : 'Socio'}) •{' '}
+                  <button type="button" onClick={salir} className="text-amber-400 hover:underline">Salir</button>
+                </p>
+              )}
             </div>
           </div>
 
@@ -257,12 +492,13 @@ export default function DashboardSociosPage() {
                 onChange={(e) => setPeriodoSeleccionado(e.target.value)}
                 className="bg-transparent text-slate-200 font-bold focus:outline-none cursor-pointer"
               >
-                <option value="2025-05" className="bg-slate-900">Mayo 2025</option>
-                <option value="2025-04" className="bg-slate-900">Abril 2025</option>
-                <option value="2025-06" className="bg-slate-900">Junio 2025</option>
+                {listarPeriodos([...ventas, ...cajaChica, ...proveedores, ...fondosCaja].map(r => r.fecha)).map(p => (
+                  <option key={p} value={p} className="bg-slate-900">{nombrePeriodo(p)}</option>
+                ))}
               </select>
             </div>
 
+            {esAdmin && (
             <button
               onClick={() => setIsFondoModalOpen(true)}
               className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-amber-300 font-bold text-xs rounded-xl border border-amber-500/30 flex items-center gap-1.5 transition active:scale-95"
@@ -270,7 +506,9 @@ export default function DashboardSociosPage() {
               <Wallet className="w-4 h-4" />
               <span>Asignar Fondo Caja</span>
             </button>
+            )}
 
+            {esAdmin && (
             <button
               onClick={() => setIsOCRModalOpen(true)}
               className="px-3.5 py-2 bg-gradient-to-r from-amber-500 to-amber-400 hover:from-amber-400 hover:to-amber-300 text-slate-950 font-bold text-xs rounded-xl shadow-lg shadow-amber-500/20 flex items-center gap-1.5 transition active:scale-95"
@@ -278,7 +516,9 @@ export default function DashboardSociosPage() {
               <Camera className="w-4 h-4" />
               <span>Foto Factura OCR / Manual</span>
             </button>
+            )}
 
+            {esAdmin && (
             <button
               onClick={() => setIsVentaModalOpen(true)}
               className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs rounded-xl shadow-lg shadow-emerald-600/20 flex items-center gap-1.5 transition active:scale-95"
@@ -286,19 +526,12 @@ export default function DashboardSociosPage() {
               <Plus className="w-4 h-4" />
               <span>Registrar Venta Diaria</span>
             </button>
+            )}
 
             <button
-              onClick={() => exportarReporteCompletoExcel(
-                cajaChica, 
-                proveedores, 
-                ventas, 
-                resumenFiscal, 
-                proyeccion,
-                config,
-                gastosEstructurales
-              )}
+              onClick={() => exportarExcel()}
               className="p-2 bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white rounded-xl border border-slate-700 transition"
-              title="Descargar Reporte Excel Completo (.xlsx)"
+              title="Descargar Excel del período seleccionado"
             >
               <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
             </button>
@@ -310,12 +543,13 @@ export default function DashboardSociosPage() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex overflow-x-auto gap-2 border-t border-slate-800/60 pt-1 pb-1 scrollbar-none">
           {[
             { id: 'DASHBOARD', label: '📱 Dashboard del Socio', icon: TrendingUp },
+            { id: 'VALIDACION', label: '✅ Validación', icon: ShieldCheck },
             { id: 'CAJA_CHICA', label: '💵 Control Caja Chica', icon: Receipt },
             { id: 'PROVEEDORES', label: '🏢 Proveedores (CxP)', icon: Building2 },
             { id: 'VENTAS', label: '📈 Ventas & Proyección', icon: DollarSign },
             { id: 'REPORTES', label: '📑 Exportación Excel', icon: FileSpreadsheet },
             { id: 'CONFIGURACION', label: '⚙️ Configuración & Gastos Fijos', icon: Settings }
-          ].map((tab) => {
+          ].filter(tab => (tab.id !== 'CONFIGURACION' || esAdmin) && (tab.id !== 'VALIDACION' || nube)).map((tab) => {
             const Icon = tab.icon;
             const active = activeTab === tab.id;
             return (
@@ -335,6 +569,13 @@ export default function DashboardSociosPage() {
           })}
         </div>
       </header>
+
+      {errorSync && (
+        <div role="alert" className="bg-rose-950 border-b border-rose-800 text-rose-200 text-xs text-center py-2 px-4">
+          {errorSync}{' '}
+          <button type="button" onClick={() => sincronizar()} className="underline font-bold">Reintentar</button>
+        </div>
+      )}
 
       {/* MAIN CONTAINER */}
       <main className="max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 flex-1">
@@ -359,7 +600,7 @@ export default function DashboardSociosPage() {
                   </div>
                 </div>
                 <div className="text-2xl font-black text-white tracking-tight">
-                  S/ {resumenFiscal.totalVentasLiquidas.toLocaleString('es-PE', { minimumFractionDigits: 2 })}
+                  S/ {resumenFiscal.totalVentasLiquidas.toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 </div>
                 <div className="mt-2 text-xs flex items-center justify-between text-slate-400">
                   <span>Bruta: S/ {resumenFiscal.totalVentasReales.toFixed(2)}</span>
@@ -378,7 +619,7 @@ export default function DashboardSociosPage() {
                   </div>
                 </div>
                 <div className="text-2xl font-black text-amber-400 tracking-tight">
-                  S/ {proyeccion.ventaProyectadaCierre.toLocaleString('es-PE', { minimumFractionDigits: 2 })}
+                  S/ {proyeccion.ventaProyectadaCierre.toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 </div>
                 <div className="mt-2 text-xs flex items-center justify-between text-slate-400">
                   <span>Ponderado Fin de Semana</span>
@@ -392,7 +633,7 @@ export default function DashboardSociosPage() {
               <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 relative overflow-hidden group hover:border-slate-700 transition shadow-sm">
                 <div className="flex items-center justify-between mb-3">
                   <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">
-                    Utilidad Neta del Socio
+                    Utilidad antes de Impuestos
                   </span>
                   <div className="p-2 rounded-xl bg-blue-500/10 text-blue-400">
                     <ShieldCheck className="w-4 h-4" />
@@ -401,7 +642,7 @@ export default function DashboardSociosPage() {
                 <div className={`text-2xl font-black tracking-tight ${
                   resumenFiscal.utilidadNetaFinal >= 0 ? 'text-emerald-400' : 'text-rose-400'
                 }`}>
-                  S/ {resumenFiscal.utilidadNetaFinal.toLocaleString('es-PE', { minimumFractionDigits: 2 })}
+                  S/ {resumenFiscal.utilidadNetaFinal.toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 </div>
                 <div className="mt-2 text-xs flex items-center justify-between text-slate-400">
                   <span>Fijos/Var: S/ {resumenFiscal.totalGastosEstructurales.toFixed(2)}</span>
@@ -422,11 +663,11 @@ export default function DashboardSociosPage() {
                   </div>
                 </div>
                 <div className="text-2xl font-black text-purple-300 tracking-tight">
-                  S/ {resumenFiscal.totalImpuestosEstimados.toLocaleString('es-PE', { minimumFractionDigits: 2 })}
+                  S/ {resumenFiscal.totalImpuestosEstimados.toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 </div>
                 <div className="mt-2 text-xs flex items-center justify-between text-slate-400">
                   <span>IGV ({resumenFiscal.tasaIGVVentasAplicada}%): <strong className="text-slate-200">S/ {resumenFiscal.igvEstimadoAPagar.toFixed(2)}</strong></span>
-                  <span>Renta ({config.tasaPagoCuentaRenta || 1.0}%): <strong className="text-slate-200">S/ {resumenFiscal.pagoCuentaRentaEstimado.toFixed(2)}</strong></span>
+                  <span>Renta ({tasaRentaPct}%): <strong className="text-slate-200">S/ {resumenFiscal.pagoCuentaRentaEstimado.toFixed(2)}</strong></span>
                 </div>
               </div>
 
@@ -456,12 +697,14 @@ export default function DashboardSociosPage() {
                   </div>
                 </div>
 
+                {esAdmin && (
                 <button
                   onClick={() => setIsFondoModalOpen(true)}
                   className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-amber-400 font-semibold rounded-lg text-xs flex items-center gap-1.5 border border-slate-700 transition"
                 >
                   <Plus className="w-3.5 h-3.5" /> Registrar Nueva Asignación
                 </button>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 bg-slate-950/60 p-4 rounded-xl border border-slate-800 text-xs">
@@ -470,7 +713,7 @@ export default function DashboardSociosPage() {
                   <span className="text-lg font-black text-amber-300">
                     S/ {balanceCaja.totalFondosAsignados.toFixed(2)}
                   </span>
-                  <span className="text-[10px] text-slate-500 block mt-0.5">Asignado para reposición</span>
+                  <span className="text-[10px] text-slate-500 block mt-0.5">Saldo anterior: S/ {balanceCaja.saldoAnterior.toFixed(2)}</span>
                 </div>
 
                 <div>
@@ -582,7 +825,7 @@ export default function DashboardSociosPage() {
                         </span>
                       </div>
                       <div className="flex justify-between items-center text-slate-300">
-                        <span>Crédito Fiscal Compras ({config.tasaIGVCompras || 18}%):</span>
+                        <span>Crédito Fiscal Compras ({config.tasaIGVCompras ?? 18}%):</span>
                         <span className="font-bold text-emerald-400">
                           -S/ {resumenFiscal.totalCreditoFiscalIGV.toFixed(2)}
                         </span>
@@ -601,10 +844,10 @@ export default function DashboardSociosPage() {
                     <div className="p-3 rounded-xl bg-slate-950/60 border border-slate-800 space-y-1.5">
                       <div className="text-[11px] font-bold text-purple-400 uppercase tracking-wider flex justify-between">
                         <span>2. Impuesto a la Renta (RMT)</span>
-                        <span>1.0% pago a cta.</span>
+                        <span>{tasaRentaPct}% pago a cta.</span>
                       </div>
                       <div className="flex justify-between items-center text-slate-300">
-                        <span>Pago a Cuenta Mensual (1.0%):</span>
+                        <span>Pago a Cuenta Mensual ({tasaRentaPct}%):</span>
                         <span className="font-bold text-purple-300">
                           S/ {resumenFiscal.pagoCuentaRentaEstimado.toFixed(2)}
                         </span>
@@ -734,6 +977,7 @@ export default function DashboardSociosPage() {
                             <div className="font-extrabold text-rose-400">S/ {p.total.toFixed(2)}</div>
                             <button
                               onClick={() => handleTogglePagoProveedor(p.id)}
+                              hidden={!esAdmin}
                               className="text-[10px] text-emerald-400 hover:underline mt-0.5"
                             >
                               Marcar Pagado
@@ -758,6 +1002,21 @@ export default function DashboardSociosPage() {
             </div>
 
           </div>
+        )}
+
+        {activeTab === 'VALIDACION' && nube && (
+          <ValidacionView
+            nube={nube}
+            periodo={periodoSeleccionado}
+            cajaChica={cajaChica}
+            proveedores={proveedores}
+            gastosFijos={gastosEstructurales}
+            onVerFoto={verFoto}
+            onValidada={(v) => setNube(n => n && {
+              ...n,
+              validaciones: [...n.validaciones.filter(x => !(x.registro === v.registro && x.usuario === v.usuario)), v]
+            })}
+          />
         )}
 
         {/* ======================================================== */}
@@ -811,18 +1070,24 @@ export default function DashboardSociosPage() {
                   ))}
                 </select>
 
+                {esAdmin && (
                 <button
                   onClick={() => setIsOCRModalOpen(true)}
                   className="px-3 py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-lg flex items-center gap-1.5 transition"
                 >
                   <Plus className="w-3.5 h-3.5" /> Nuevo Gasto
                 </button>
+                )}
               </div>
             </div>
 
             {/* Cuadre y Conciliación de Caja Chica */}
             <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-4 text-xs">
               <div className="flex flex-wrap items-center gap-6">
+                <div>
+                  <span className="text-slate-400">Saldo Anterior:</span>
+                  <span className="font-bold text-slate-200 ml-1.5">S/ {balanceCaja.saldoAnterior.toFixed(2)}</span>
+                </div>
                 <div>
                   <span className="text-slate-400">Fondos Destinados (Asignados):</span>
                   <span className="font-bold text-amber-300 ml-1.5">S/ {balanceCaja.totalFondosAsignados.toFixed(2)}</span>
@@ -845,13 +1110,35 @@ export default function DashboardSociosPage() {
                   </span>
                 </div>
               </div>
+              {esAdmin && (
               <button
                 onClick={() => setIsFondoModalOpen(true)}
                 className="text-xs text-amber-400 hover:text-amber-300 font-semibold flex items-center gap-1 hover:underline"
               >
                 <Plus className="w-3.5 h-3.5" /> Asignar / Reponer Fondo
               </button>
+              )}
             </div>
+
+            {/* Asignaciones de fondo del período */}
+            {fondosCaja.some(f => f.fecha.startsWith(periodoSeleccionado)) && (
+              <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-3.5 text-xs space-y-1.5">
+                <span className="text-slate-400 font-semibold">Asignaciones de fondo del período</span>
+                {fondosCaja.filter(f => f.fecha.startsWith(periodoSeleccionado)).map(f => (
+                  <div key={f.id} className="flex items-center justify-between gap-3 border-t border-slate-800/60 pt-1.5">
+                    <span className="text-slate-300">{f.fecha} • {f.motivo || 'Asignación'}</span>
+                    <span className="flex items-center gap-3">
+                      <span className="font-bold text-amber-300">S/ {Number(f.totalAsignado).toFixed(2)}</span>
+                      <Acciones
+ oculto={!esAdmin}
+                        onEditar={() => setEditando({ tipo: 'fondo', registro: f })}
+                        onEliminar={() => eliminar(`la asignación del ${f.fecha}`, () => deleteAsignacionFondo(f.id))}
+                      />
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
 
             {/* Table */}
             <div className="bg-slate-900/80 border border-slate-800 rounded-2xl overflow-hidden shadow-sm">
@@ -870,6 +1157,7 @@ export default function DashboardSociosPage() {
                       <th className="py-3 px-3">Tipo de Gastos</th>
                       <th className="py-3 px-3">Observaciones</th>
                       <th className="py-3 px-3 text-center">¿IGV?</th>
+                      <th className="py-3 px-3 text-right">Acciones</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/60">
@@ -893,6 +1181,7 @@ export default function DashboardSociosPage() {
                         <td className="py-2.5 px-3 text-center">
                           <button
                             onClick={() => handleToggleEnvioDoc(item.id)}
+                            disabled={!esAdmin}
                             className={`px-2 py-0.5 rounded-full text-[10px] font-bold cursor-pointer transition ${
                               item.envioDocumento === 'ENVIADO'
                                 ? 'bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30'
@@ -907,11 +1196,25 @@ export default function DashboardSociosPage() {
                         <td className="py-2.5 px-3 text-slate-400">{item.tipoGasto}</td>
                         <td className="py-2.5 px-3 text-slate-400 text-[11px]">{item.observaciones || '-'}</td>
                         <td className="py-2.5 px-3 text-center">
-                          {item.esDeducibleIGV ? (
-                            <span className="text-emerald-400 font-bold" title="Otorga Crédito Fiscal de 18% IGV">✓</span>
+                          {item.esDeducibleIGV && esComprobanteConIGV(item.tipoComprobante) && !noBancarizado(item.importePagado, item.medioPago) ? (
+                            <span className="text-emerald-400 font-bold" title="Otorga Crédito Fiscal de IGV">✓</span>
                           ) : (
                             <span className="text-slate-600">-</span>
                           )}
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div className="flex items-center justify-end gap-1">
+                            {item.fotoUrl?.startsWith('idb:') && (
+                              <button type="button" onClick={() => verFoto(item.fotoUrl!)} title="Ver foto" aria-label="Ver foto" className="p-1 text-slate-500 hover:text-emerald-400">
+                                <ImageIcon className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            <Acciones
+ oculto={!esAdmin}
+                              onEditar={() => setEditando({ tipo: 'caja', registro: item })}
+                              onEliminar={() => eliminar(`el gasto N° ${item.numero} de S/ ${Number(item.importePagado).toFixed(2)}`, () => deleteMovimientoCajaChica(item.id), item.fotoUrl)}
+                            />
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -929,7 +1232,7 @@ export default function DashboardSociosPage() {
                     Con Factura (Crédito IGV):{' '}
                     <span className="text-emerald-400 font-bold">
                       S/ {cajaChicaFiltrada
-                        .filter(c => c.esDeducibleIGV)
+                        .filter(c => c.esDeducibleIGV && esComprobanteConIGV(c.tipoComprobante) && !noBancarizado(c.importePagado, c.medioPago))
                         .reduce((a, b) => a + Number(b.importePagado || 0), 0)
                         .toFixed(2)}
                     </span>
@@ -966,12 +1269,14 @@ export default function DashboardSociosPage() {
                 </p>
               </div>
 
+              {esAdmin && (
               <button
                 onClick={() => setIsOCRModalOpen(true)}
                 className="px-3 py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-lg text-xs flex items-center gap-1.5 transition"
               >
                 <Plus className="w-3.5 h-3.5" /> Registrar Factura de Proveedor
               </button>
+              )}
             </div>
 
             <div className="bg-slate-900/80 border border-slate-800 rounded-2xl overflow-hidden shadow-sm">
@@ -986,10 +1291,11 @@ export default function DashboardSociosPage() {
                       <th className="py-3 px-3">Razón Social</th>
                       <th className="py-3 px-3">Concepto</th>
                       <th className="py-3 px-3 text-right">Valor Venta</th>
-                      <th className="py-3 px-3 text-right">IGV (18%)</th>
+                      <th className="py-3 px-3 text-right">IGV</th>
                       <th className="py-3 px-3 text-right">TOTAL</th>
                       <th className="py-3 px-3 text-center">Estatus Pago</th>
                       <th className="py-3 px-3">Banco / Operación</th>
+                      <th className="py-3 px-3 text-right">Acciones</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/60">
@@ -1013,6 +1319,7 @@ export default function DashboardSociosPage() {
                         <td className="py-2.5 px-3 text-center">
                           <button
                             onClick={() => handleTogglePagoProveedor(p.id)}
+                            disabled={!esAdmin}
                             className={`px-2 py-0.5 rounded-full text-[10px] font-bold cursor-pointer transition ${
                               p.estatusPago === 'PAGADO'
                                 ? 'bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30'
@@ -1024,6 +1331,20 @@ export default function DashboardSociosPage() {
                         </td>
                         <td className="py-2.5 px-3 text-slate-400 text-[11px]">
                           {p.banco} {p.operacionPago ? `• ${p.operacionPago}` : ''}
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div className="flex items-center justify-end gap-1">
+                            {p.fotoUrl?.startsWith('idb:') && (
+                              <button type="button" onClick={() => verFoto(p.fotoUrl!)} title="Ver foto" aria-label="Ver foto" className="p-1 text-slate-500 hover:text-emerald-400">
+                                <ImageIcon className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            <Acciones
+ oculto={!esAdmin}
+                              onEditar={() => setEditando({ tipo: 'proveedor', registro: p })}
+                              onEliminar={() => eliminar(`la factura ${p.numeroDocumento} de S/ ${Number(p.total).toFixed(2)}`, () => deleteFacturaProveedor(p.id), p.fotoUrl)}
+                            />
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -1075,12 +1396,14 @@ export default function DashboardSociosPage() {
                   <h3 className="text-sm font-bold text-white">Registro Diario de Ventas en Caja</h3>
                   <p className="text-xs text-slate-400">PUNHSHI S.A.C. - Período {periodoSeleccionado}</p>
                 </div>
+                {esAdmin && (
                 <button
                   onClick={() => setIsVentaModalOpen(true)}
                   className="px-3 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-lg text-xs flex items-center gap-1.5 transition"
                 >
                   <Plus className="w-3.5 h-3.5" /> Registrar Día
                 </button>
+                )}
               </div>
 
               <div className="overflow-x-auto">
@@ -1096,23 +1419,26 @@ export default function DashboardSociosPage() {
                       <th className="py-3 px-3 text-right">Declarado Factura</th>
                       <th className="py-3 px-3 text-right">Declarado Boleta</th>
                       <th className="py-3 px-3">Observaciones</th>
+                      <th className="py-3 px-3 text-right">Acciones</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/60">
                     {ventas.filter(v => v.fecha.startsWith(periodoSeleccionado)).length === 0 ? (
                       <tr>
-                        <td colSpan={9} className="py-12 text-center text-slate-400">
+                        <td colSpan={10} className="py-12 text-center text-slate-400">
                           <DollarSign className="w-10 h-10 text-slate-600 mx-auto mb-2" />
                           <p className="font-bold text-slate-300 text-sm">No hay registros de ventas para este período ({periodoSeleccionado})</p>
                           <p className="text-xs text-slate-500 mt-1 max-w-sm mx-auto">
                             Haz clic en el botón &quot;Registrar Día&quot; para ingresar tu primer cierre de caja y calcular las proyecciones mensuales automáticas.
                           </p>
+                          {esAdmin && (
                           <button
                             onClick={() => setIsVentaModalOpen(true)}
                             className="mt-3 px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-lg text-xs inline-flex items-center gap-1.5 transition"
                           >
                             <Plus className="w-4 h-4" /> Registrar Primera Venta
                           </button>
+                          )}
                         </td>
                       </tr>
                     ) : (
@@ -1130,6 +1456,13 @@ export default function DashboardSociosPage() {
                             <td className="py-2.5 px-3 text-right text-slate-400">S/ {Number(v.ventaDeclaradaFactura || 0).toFixed(2)}</td>
                             <td className="py-2.5 px-3 text-right text-slate-400">S/ {Number(v.ventaDeclaradaBoleta || 0).toFixed(2)}</td>
                             <td className="py-2.5 px-3 text-slate-400 text-[11px]">{v.observaciones || '-'}</td>
+                            <td className="py-2.5 px-3">
+                              <Acciones
+ oculto={!esAdmin}
+                                onEditar={() => setEditando({ tipo: 'venta', registro: v })}
+                                onEliminar={() => eliminar(`la venta del ${v.fecha}`, () => deleteVentaDiaria(v.id))}
+                              />
+                            </td>
                           </tr>
                         ))
                     )}
@@ -1182,26 +1515,48 @@ export default function DashboardSociosPage() {
 
               <div className="pt-2">
                 <button
-                  onClick={() => exportarReporteCompletoExcel(
-                    cajaChica.filter(c => c.fecha >= fechaInicioReporte && c.fecha <= fechaFinReporte),
-                    proveedores.filter(p => p.fecha >= fechaInicioReporte && p.fecha <= fechaFinReporte),
-                    ventas.filter(v => v.fecha >= fechaInicioReporte && v.fecha <= fechaFinReporte),
-                    resumenFiscal,
-                    proyeccion,
-                    config,
-                    gastosEstructurales,
-                    `Reporte_PUNHSHI_SAC_${fechaInicioReporte}_al_${fechaFinReporte}.xlsx`
-                  )}
+                  onClick={() => exportarExcel(fechaInicioReporte, fechaFinReporte)}
                   className="px-6 py-3 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm rounded-xl shadow-lg shadow-emerald-500/20 inline-flex items-center gap-2 transition"
                 >
                   <Download className="w-4 h-4" />
-                  Descargar Reporte Excel Completo (.xlsx)
+                  Descargar Excel de estas fechas (.xlsx)
                 </button>
               </div>
             </div>
 
+            <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-6 text-center space-y-3 text-xs">
+              <h3 className="text-sm font-bold text-white">Respaldo de tus datos</h3>
+              <p className="text-slate-400 max-w-md mx-auto">
+                {nube ? 'Los datos se guardan en el servidor.' : 'Los datos viven solo en este navegador.'} Descarga un respaldo con frecuencia: incluye registros y fotos.
+              </p>
+              <div className="flex flex-wrap justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => descargarRespaldo().catch(() => alert('No se pudo generar el respaldo.'))}
+                  className="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-lg inline-flex items-center gap-1.5"
+                >
+                  <Download className="w-4 h-4" /> Descargar respaldo
+                </button>
+                {esAdmin && (
+                <label className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold rounded-lg border border-slate-700 inline-flex items-center gap-1.5 cursor-pointer">
+                  <Upload className="w-4 h-4" /> Restaurar respaldo
+                  <input
+                    type="file"
+                    accept="application/json,.json"
+                    className="hidden"
+                    onChange={(e) => {
+                      const archivo = e.target.files?.[0];
+                      e.target.value = '';
+                      if (archivo) handleRestaurar(archivo);
+                    }}
+                  />
+                </label>
+                )}
+              </div>
+            </div>
+
             {/* Quick Demo Data Reset Option */}
-            <div className="text-center">
+            <div className="text-center" hidden={!esAdmin}>
               <button
                 onClick={handleLimpiarTodo}
                 className="text-xs text-slate-500 hover:text-slate-400 flex items-center gap-1.5 mx-auto"
@@ -1224,6 +1579,8 @@ export default function DashboardSociosPage() {
             onConfigUpdated={(newCfg) => setConfig(newCfg)}
             onGastosUpdated={(newGastos) => setGastosEstructurales(newGastos)}
             onLimpiarDatos={handleLimpiarTodo}
+            periodo={periodoSeleccionado}
+            onEditarGasto={(g) => setEditando({ tipo: 'gasto', registro: g })}
           />
         )}
 
@@ -1235,24 +1592,50 @@ export default function DashboardSociosPage() {
       </footer>
 
       {/* MODALS */}
-      <OCRScannerModal
-        isOpen={isOCRModalOpen}
-        onClose={() => setIsOCRModalOpen(false)}
-        onSaveCajaChica={handleSaveCajaChica}
-        onSaveProveedor={handleSaveProveedor}
-      />
+      {isOCRModalOpen && (
+        <OCRScannerModal
+          isOpen
+          onClose={() => setIsOCRModalOpen(false)}
+          onSaveCajaChica={handleSaveCajaChica}
+          onSaveProveedor={handleSaveProveedor}
+        />
+      )}
 
-      <VentaDiariaModal
-        isOpen={isVentaModalOpen}
-        onClose={() => setIsVentaModalOpen(false)}
-        onSaveVenta={handleSaveVenta}
-      />
+      {isVentaModalOpen && (
+        <VentaDiariaModal
+          isOpen
+          onClose={() => setIsVentaModalOpen(false)}
+          onSaveVenta={handleSaveVenta}
+        />
+      )}
 
-      <AsignacionFondoModal
-        isOpen={isFondoModalOpen}
-        onClose={() => setIsFondoModalOpen(false)}
-        onSaveFondo={handleSaveFondo}
-      />
+      {isFondoModalOpen && (
+        <AsignacionFondoModal
+          isOpen
+          onClose={() => setIsFondoModalOpen(false)}
+          onSaveFondo={handleSaveFondo}
+        />
+      )}
+
+      {editando && (
+        <EditarRegistroModal
+          titulo={TITULOS[editando.tipo]}
+          campos={camposDe(editando.tipo)}
+          inicial={editando.registro}
+          onClose={() => setEditando(null)}
+          onGuardar={guardarEdicion}
+        />
+      )}
+
+      {fotoVisible && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4" onClick={() => setFotoVisible(null)}>
+          <button type="button" aria-label="Cerrar foto" className="absolute top-4 right-4 p-2 text-slate-300 hover:text-white">
+            <X className="w-6 h-6" />
+          </button>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={fotoVisible} alt="Comprobante" className="max-h-[90vh] max-w-full object-contain rounded-lg" />
+        </div>
+      )}
 
     </div>
   );

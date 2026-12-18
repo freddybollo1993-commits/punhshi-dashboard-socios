@@ -1,9 +1,11 @@
 import { VentaDiaria, ProyeccionVentas } from '@/types';
+import { fechaLocalHoy } from './fechas';
 
 export function calculateSalesProjection(
   ventas: VentaDiaria[],
-  periodoStr: string = '2025-05',
-  metaMes: number = 40000 // Meta referencial para PUNHSHI S.A.C.
+  periodoStr: string,
+  metaMes: number = 40000, // Meta referencial para PUNHSHI S.A.C.
+  hoy: string = fechaLocalHoy()
 ): ProyeccionVentas {
   const [yearStr, monthStr] = periodoStr.split('-');
   const year = parseInt(yearStr, 10);
@@ -17,7 +19,13 @@ export function calculateSalesProjection(
     .filter(v => v.fecha.startsWith(periodoStr))
     .sort((a, b) => a.fecha.localeCompare(b.fecha));
 
-  const diasTranscurridos = ventasDelMes.length;
+  // Días ya pasados: un día sin registro no se vuelve a proyectar
+  const ultimoRegistrado = Math.max(0, ...ventasDelMes.map(v => Number(v.fecha.slice(8, 10))));
+  const mesActual = hoy.slice(0, 7);
+  const diasPasados = periodoStr < mesActual
+    ? diasTotalesMes
+    : periodoStr === mesActual ? Number(hoy.slice(8, 10)) - 1 : 0;
+  const diasTranscurridos = Math.max(ultimoRegistrado, diasPasados);
   const diasRestantes = Math.max(0, diasTotalesMes - diasTranscurridos);
 
   const ventaRealAcumulada = ventasDelMes.reduce((acc, v) => acc + Number(v.totalVenta || 0), 0);
@@ -39,7 +47,7 @@ export function calculateSalesProjection(
 
   const promedioDiarioSemana = ventasSemana.length > 0 
     ? ventasSemana.reduce((a, b) => a + b, 0) / ventasSemana.length 
-    : (diasTranscurridos > 0 ? ventaRealAcumulada / diasTranscurridos : 1000);
+    : (ventasDelMes.length > 0 ? ventaRealAcumulada / ventasDelMes.length : 0);
 
   const promedioDiarioFinDeSemana = ventasFinDeSemana.length > 0
     ? ventasFinDeSemana.reduce((a, b) => a + b, 0) / ventasFinDeSemana.length
@@ -58,13 +66,11 @@ export function calculateSalesProjection(
     }
   }
 
-  // Si no hay días transcurridos todavía en este mes
+  // Sin ventas registradas no hay proyección (queda en 0)
   let ventaProyectadaCierre = ventaRealAcumulada;
-  if (diasTranscurridos > 0 && diasRestantes > 0) {
+  if (ventasDelMes.length > 0 && diasRestantes > 0) {
     const proyeccionRestante = (diasSemanaRestantes * promedioDiarioSemana) + (diasFinDeSemanaRestantes * promedioDiarioFinDeSemana);
     ventaProyectadaCierre = ventaRealAcumulada + proyeccionRestante;
-  } else if (diasTranscurridos === 0) {
-    ventaProyectadaCierre = metaMes;
   }
 
   const cumplimientoMetaPct = metaMes > 0 ? (ventaProyectadaCierre / metaMes) * 100 : 100;
